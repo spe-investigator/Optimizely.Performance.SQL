@@ -160,7 +160,7 @@ statistics that reflect the actual batch instead of a TVP it cannot see.
 
 | Variant (2,000-row batch) | Reads / batch | Compile elapsed / execution | Wall / batch |
 |---|---:|---:|---:|
-| App baseline, after a statistics refresh | 28,383 | 0 | — |
+| App, reused plan (outer 28,383 + TVF 6,191) | **~34,600** | 0 | — |
 | Original text, fresh compile in isolation | 6,644 | 0 | 858 ms |
 | Original + `RECOMPILE` | 6,644 | 345 ms | 1,099 ms |
 | **Rewrite (temp table + statistics)** | **6,627** | **0** | **942 ms** |
@@ -169,13 +169,13 @@ The rewrite matches the best available plan and pays no per-call compilation. It
 variant that is both correct and cheap, and the only one that does not depend on the
 optimizer seeing a TVP it cannot estimate.
 
-**What is not explained yet.** The app's own execution produces 28,383 reads while an
-identical statement executed in isolation produces 6,644. The app's plan estimates the TVP at
-one row; the isolated plan estimates it at 2,000. The difference is not statistics (a full
-refresh moved the total only 5.6 %), not `@Threshold` (255 in every plan), and not the SET
-options tested. Candidates are how Optimizely binds the TVP and plan reuse across batches.
-The rewrite sidesteps the question rather than answering it — acceptable for a fix, but it
-should be stated plainly rather than presented as a solved root cause.
+**What is not explained yet.** The app's outer statement produces 28,383 reads while the same
+statement executed in isolation produces the good plan (6,644 for the whole batch). The app's
+plan estimates the TVP at one row; the isolated plan estimates it at 2,000. The difference is
+not statistics (a full refresh moved the total only 5.6 %), not `@Threshold` (255 in every
+plan), and not the SET options tested. Candidates are how Optimizely binds the TVP and plan
+reuse across batches. The rewrite sidesteps the question rather than answering it — acceptable
+for a fix, but it should be stated plainly rather than presented as a solved root cause.
 
 Statistics maintenance is worth keeping on its own: a full `UPDATE STATISTICS` after a bulk
 load cut the property-scope insert 24 % and the listing total 5.6 %.
