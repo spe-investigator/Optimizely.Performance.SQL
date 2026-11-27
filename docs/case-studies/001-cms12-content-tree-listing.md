@@ -92,7 +92,7 @@ statement executed exactly 10 times, so the per-execution numbers are like-for-l
 | Base-content load | 4,007 | 4,007 | 4,007 | **207** | 4,007 | 4,007 |
 | Access load | 4,007 | 4,007 | 4,007 | **9** | **30** | **30** |
 | Seed TVP insert | 2,329 | 2,329 | 2,329 | 2,329 | 2,329 | 2,329 |
-| **Total** | **750,961** | **711,038** | **750,818** | **210,484** | **711,191** | **711,191** |
+| **Total** | **750,961** | **711,038** | **750,839** | **210,484** | **711,191** | **711,191** |
 
 ### CPU, milliseconds (10 executions)
 
