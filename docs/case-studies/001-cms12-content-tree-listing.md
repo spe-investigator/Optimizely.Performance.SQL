@@ -119,8 +119,22 @@ statement executed exactly 10 times, so the per-execution numbers are like-for-l
 | `ALLOW_BATCH_MODE` | 12.9 |
 | `DISABLE_OPTIMIZER_ROWGOAL` | 12.9 |
 
-Wall time is the noisiest number here: the states ran in sequence against a shared database,
-so later states met a warmer buffer pool.
+### Reverse-order validation
+
+Wall time is the noisiest number here: the states ran in sequence, so later states met a
+warmer buffer pool. Re-running the two states that matter in the opposite order:
+
+| Order | State | Wall time |
+|---|---|---:|
+| 1 (cold) | `RECOMPILE` | **29.5 s** |
+| 2 (warm) | Baseline | **15.4 s** |
+
+The artifact effect (~11-14 s) is much larger than the cache effect (~2.6 s), and
+per-statement CPU is cache-independent. One flaw the validation exposed: removing a Query
+Store hint does not evict the plan it produced, so the warm baseline inherited a better
+access-load plan (30 reads per execution instead of 4,007). That makes the baseline look
+*better* than a clean baseline, which strengthens the conclusion rather than weakening it.
+The harness's reset now also runs `ALTER DATABASE SCOPED CONFIGURATION CLEAR PROCEDURE_CACHE`.
 
 ## What each artifact did
 
