@@ -214,10 +214,10 @@ There is no solution file yet; build the projects directly.
 Measured on a real CMS 12 database, with Query Store as the referee:
 
 - [Case study 001 — CMS 12 content-tree listing](docs/case-studies/001-cms12-content-tree-listing.md):
-  20,000 pages, eight statements, 750,961 logical reads per listing. Indexes, Query Store
-  hints and a recompile hint measured against a cold-cache baseline. The headline finding is
-  that `RECOMPILE` cuts reads 72 % yet raises CPU 45 % and wall time 61 % — artifact
-  selection has to optimise wall time, not reads.
+  20,000 pages, eight statements, 711,191 logical reads per listing. Parameterization options
+  (`OPTIMIZE FOR UNKNOWN`, `DISABLE_PARAMETER_SNIFFING`, optimizer hotfixes, batch mode, row
+  goal) are measured null on a table-valued-parameter statement; `RECOMPILE` cuts reads 70 %
+  but makes the listing 63 % slower. Artifact selection has to optimise wall time, not reads.
 
 ## What is not here yet
 

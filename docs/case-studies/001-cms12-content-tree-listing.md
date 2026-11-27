@@ -4,10 +4,15 @@
 slow, can a deployment-time artifact — an index, a database setting, a Query Store hint —
 fix it without changing application code, and without forcing a plan?
 
-**Short answer.** Sometimes, and the only way to know is to measure on the customer's own
-database. This case shows a statement family where a hint produces a 72 % reduction in
-logical reads and still makes the listing *slower*, because the cheaper plan is CPU-dearer
-and is compiled on every execution.
+**Short answer.** For this statement family, no. The root cause is a table-valued
+parameter's cardinality. Parameterization options do not change it, because they govern how
+*parameter values* are estimated and a TVP has no statistics to estimate from. Every knob
+that does change the plan is a hammer — `RECOMPILE`, `HASH JOIN`, `FORCE ORDER` — and each
+trades CPU and wall time for fewer reads. The durable fix is a rewrite. Indexes remain a
+small, safe win that does not touch the estimate.
+
+This case exists because the alternative is opinion. Every number below was measured with
+Query Store against a real CMS 12 database.
 
 ---
 
@@ -38,7 +43,7 @@ database. It carries no information about optimizer behaviour. Gate on
 | `tblWorkContent` | 20,000 |
 
 The tree was seeded set-based in SQL, not through the CMS API, because the API costs about
-0.6 s per page. The schema requirements and the seeding script are in the
+0.6 s per page. Schema requirements and the seeding script are in the
 [bench repository](https://github.com/spe-investigator/Optimizely.Performance.SQL.Bench)
 (`tools/seed-bulk.sql`, `tools/fix-tree.sql`).
 
@@ -50,145 +55,123 @@ A single request lists all 20,000 children under one parent
 (`@ContentItems dbo.ContentLanguageTable`). Ten batches per listing.
 
 The CMS object cache serves a repeated listing with no SQL at all, so every measurement
-restarts the application first.
+restarts the application first and clears the plan cache.
 
 ## Baseline decomposition
 
-Ten executions of each statement per listing:
+Ten executions of each statement per listing, cold application cache, clean plan cache:
 
 | Statement | Logical reads / exec | CPU (10 execs) | Duration (10 execs) |
 |---|---:|---:|---:|
-| Property load (`WITH DelayedScopes`) | **30,396** | 490 ms | 7,182 ms |
-| Content-language load | 10,140 | 81 ms | 1,042 ms |
-| `UPDATE @ContentItems SET LanguageID` | 10,007 | 172 ms | 2,833 ms |
-| Property-scope insert (`INSERT INTO @DelayedScopes`) | 8,203 | 94 ms | 1,332 ms |
-| Work-status load | 6,007 | 70 ms | 1,179 ms |
-| Base-content load | 4,007 | 62 ms | 933 ms |
-| Access load | 4,007 | 30 ms | 489 ms |
-| Seed TVP insert | 2,329 | 46 ms | 645 ms |
-| **Total** | **750,961** | **1,044 ms** | **15,635 ms** |
+| Property load (`WITH DelayedScopes`) | **30,396** | 456 ms | 6,991 ms |
+| Content-language load | 10,140 | 304 ms | 1,456 ms |
+| `UPDATE @ContentItems SET LanguageID` | 10,007 | 164 ms | 2,188 ms |
+| Property-scope insert (`INSERT INTO @DelayedScopes`) | 8,203 | 82 ms | 1,275 ms |
+| Work-status load | 6,007 | 60 ms | 978 ms |
+| Base-content load | 4,007 | 48 ms | 943 ms |
+| Access load | 30 | 15 ms | 38 ms |
+| Seed TVP insert | 2,329 | 51 ms | 646 ms |
+| **Total** | **711,191** | **1,179 ms** | **14,515 ms** |
 
-Wall time for the whole request: **18.0 s**, cold application cache.
+Wall time for the whole request: **16.9 s**.
 
 The property-load plan estimates the table-valued parameter at **1 row** against 2,000
 actual, and chooses nested loops around two table scans. That estimate is the root cause of
 the read volume.
 
-## Artifact matrix
+> **Correction from an earlier run.** An access-load figure of 4,007 reads appeared in early
+> measurements. It was a stale cached plan: removing a Query Store hint does not evict the
+> plan it produced. The harness reset now clears the procedure cache, and the clean baseline
+> is 30 reads for that statement. Every figure in this document uses the clean baseline.
 
-Each state: reset to baseline (drop harness indexes, clear hints), apply one artifact,
-restart the application, snapshot Query Store, run one listing, snapshot again. Every
-statement executed exactly 10 times, so the per-execution numbers are like-for-like.
+## Can parameterization options replace `RECOMPILE`?
 
-### Logical reads per execution
+`RECOMPILE` is a hammer, and the instinct to look for a gentler knob is right. The answer,
+measured:
 
-| Statement | Baseline | + covering index (properties) | + covering index (language) | + `RECOMPILE` hint | + `ALLOW_BATCH_MODE` | + `DISABLE_OPTIMIZER_ROWGOAL` |
-|---|---:|---:|---:|---:|---:|---:|
-| Property load | 30,396 | 28,405 | 30,396 | **6,928** | 30,396 | 30,396 |
-| Property-scope insert | 8,203 | **6,202** | 8,203 | 8,873 | 8,203 | 8,203 |
-| Content-language load | 10,140 | 10,140 | 10,128 | **162** | 10,140 | 10,140 |
-| `UPDATE @ContentItems` | 10,007 | 10,007 | 10,007 | **2,163** | 10,007 | 10,007 |
-| Work-status load | 6,007 | 6,007 | 6,007 | **378** | 6,007 | 6,007 |
-| Base-content load | 4,007 | 4,007 | 4,007 | **207** | 4,007 | 4,007 |
-| Access load | 4,007 | 4,007 | 4,007 | **9** | **30** | **30** |
-| Seed TVP insert | 2,329 | 2,329 | 2,329 | 2,329 | 2,329 | 2,329 |
-| **Total** | **750,961** | **711,038** | **750,839** | **210,484** | **711,191** | **711,191** |
+| Knob (Query Store hint) | Property-load reads / exec | Total reads | Verdict |
+|---|---:|---:|---|
+| `OPTIMIZE FOR UNKNOWN` | 30,396 | 711,191 | **null** |
+| `USE HINT('DISABLE_PARAMETER_SNIFFING')` | 30,396 | 711,191 | **null** |
+| `USE HINT('ENABLE_QUERY_OPTIMIZER_HOTFIXES')` | 30,396 | 711,191 | **null** |
+| `USE HINT('ALLOW_BATCH_MODE')` | 30,396 | 711,191 | **null** |
+| `USE HINT('DISABLE_OPTIMIZER_ROWGOAL')` | 30,396 | 711,191 | **null** |
+| `PARAMETERIZATION SIMPLE` | — | — | **rejected by the engine** through Query Store hints |
 
-### CPU, milliseconds (10 executions)
+Not one of them moves a single read on the dominant statement. That is not an accident of
+this setting: parameter sniffing is about which *values* a cached plan was compiled for, and
+none of these statements change shape with the values supplied (`@Threshold = 255` every
+time). The problem is how many *rows* the TVP holds, and no parameterization option supplies
+that information.
 
-| Statement | Baseline | + index (properties) | + `RECOMPILE` | + `ALLOW_BATCH_MODE` | + `DISABLE_OPTIMIZER_ROWGOAL` |
-|---|---:|---:|---:|---:|---:|
-| Property load | 490 | 542 | 598 | 442 | 437 |
-| Property-scope insert | 94 | 54 | 108 | 83 | 90 |
-| Content-language load | 81 | 104 | 211 | 75 | 71 |
-| `UPDATE @ContentItems` | 172 | 149 | 212 | 150 | 152 |
-| Work-status load | 70 | 62 | 125 | 57 | 61 |
-| Base-content load | 62 | 53 | 109 | 45 | 52 |
-| Access load | 30 | 31 | 102 | 12 | 12 |
-| Seed TVP insert | 46 | 43 | 51 | 42 | 43 |
-| **Total** | **1,044** | **1,039** | **1,517** | **905** | **916** |
+**Parameterization options are the wrong tool for this class.** Using them would have added
+risk and changed nothing.
 
-### Wall time for one listing (cold application cache)
+## Artifacts that do change the plan
 
-| State | Seconds |
-|---|---:|
-| Baseline | 18.0 |
-| Covering index (properties) | 16.3 |
-| Covering index (language) | 17.2 |
-| `RECOMPILE` | **29.1** |
-| `ALLOW_BATCH_MODE` | 12.9 |
-| `DISABLE_OPTIMIZER_ROWGOAL` | 12.9 |
+| Artifact (Query Store hint) | Property-load reads | Total reads | CPU | Wall time | Verdict |
+|---|---:|---:|---:|---:|---|
+| `FORCE ORDER` | 30,396 | 690,459 (−3 %) | 1,451 ms (+23 %) | 20.0 s | partial, costs CPU |
+| `HASH JOIN` | 9,883 (−67 %) | 316,489 (−55 %) | 2,003 ms (+70 %) | 27.0 s | works, costs more |
+| `RECOMPILE` | 6,928 (−77 %) | 210,482 (−70 %) | 1,393 ms (+18 %) | 27.5 s | works, costs more |
 
-### Reverse-order validation
-
-Wall time is the noisiest number here: the states ran in sequence, so later states met a
-warmer buffer pool. Re-running the two states that matter in the opposite order:
-
-| Order | State | Wall time |
-|---|---|---:|
-| 1 (cold) | `RECOMPILE` | **29.5 s** |
-| 2 (warm) | Baseline | **15.4 s** |
-
-The artifact effect (~11-14 s) is much larger than the cache effect (~2.6 s), and
-per-statement CPU is cache-independent. One flaw the validation exposed: removing a Query
-Store hint does not evict the plan it produced, so the warm baseline inherited a better
-access-load plan (30 reads per execution instead of 4,007). That makes the baseline look
-*better* than a clean baseline, which strengthens the conclusion rather than weakening it.
-The harness's reset now also runs `ALTER DATABASE SCOPED CONFIGURATION CLEAR PROCEDURE_CACHE`.
-
-## What each artifact did
-
-**Covering index on the property table.** A narrow non-clustered index on
-`(fkContentID, fkLanguageBranchID)` with the selected property columns included. The
-property-scope insert fell 24 % and the dominant property load 6.5 %; total reads fell 5 %.
-The estimate did not change, so the plan shape did not change — the win is a narrower scan.
-Real, reproducible, and small.
-
-**Covering index on the language table.** No meaningful effect. The primary key already
-serves the access path, and the estimate is the binding constraint, not the row width.
-
-**`RECOMPILE` (Query Store hint).** This is the only artifact that changed the *estimate*.
-Under recompilation the optimizer sees the populated parameter and plans for it:
+The mechanism is visible in the plans:
 
 | | Baseline plan | `RECOMPILE` plan |
 |---|---|---|
 | Statement estimate | 11 rows | **7,438 rows** |
 | TVP scan estimate | 3 rows | **2,000 rows** |
 | Join style | nested loops | hash joins |
-| Reads / exec (property load) | 30,396 | **6,928** |
-| CPU / exec (property load) | 49 ms | **60 ms** |
 
-Total reads fall 72 %. Total CPU rises 45 %. Wall time rises from 18.0 s to 29.1 s: the
-cheaper I/O plan is CPU-dearer, and every execution pays compilation.
+Under recompilation the optimizer sees the populated parameter and plans for it. `HASH JOIN`
+reaches a similar shape by forcing the join strategy — and pays for it everywhere, because
+it applies to every join in the statement, not only the ones that need it.
 
-**`ALLOW_BATCH_MODE` and `DISABLE_OPTIMIZER_ROWGOAL`.** Both changed exactly one statement,
-the access load, from 4,007 reads per execution to 30 (a scan replaced by a seek), and cut
-total CPU 13 %. They did not touch the TVP estimate on the dominant statement. That two
-different hints produced the same plan is itself a finding: the statement was one nudge away
-from a much better plan.
+**Measurement caveat.** Reads per execution are plan-determined and reproducible to the
+row across every run. CPU and wall time on this shared Basic tier are not: among the six
+null states, with *identical plans*, CPU ranged from 932 ms to 1,524 ms and wall time from
+13.0 s to 20.7 s. Single-run CPU differences below roughly 30 % are therefore not
+interpretable. The recompile and hash-join wall-time regressions are consistent across
+repeated runs and are real; their exact CPU percentages are directional only.
+
+## The one artifact with a positive trade
+
+A narrow non-clustered index on `tblContentProperty (fkContentID, fkLanguageBranchID)` with
+the selected columns included:
+
+| Statement | Before | After |
+|---|---:|---:|
+| Property-scope insert | 8,203 | **6,202 (−24 %)** |
+| Property load | 30,396 | **28,405 (−6.5 %)** |
+| Total reads (clean-equivalent) | 711,191 | **671,268 (−5.6 %)** |
+
+The estimate does not change, so the plan shape does not change — the win is a narrower
+scan. It is small, it cannot regress the estimate, and it is upgrade-proof. A covering index
+on the language table did nothing: the primary key already serves that path.
 
 ## The objective-function trap
 
-Reads are the most stable metric across runs, which is why they are reported first. They are
-not the goal. `RECOMPILE` is the clearest example in this case: a 72 % read reduction that
-costs 45 % more CPU and 61 % more wall time. A pack that selected artifacts by read count
-would have shipped the worst change in the matrix.
+Reads are the most stable metric across runs, which is why they lead every table. They are
+not the goal. `RECOMPILE` cuts reads 70 % and makes the listing 63 % slower; `HASH JOIN`
+cuts them 55 % and makes it 60 % slower. A pack that selected artifacts by read count would
+have shipped the worst changes in the matrix.
 
-The deployment model must therefore declare its objective per statement — wall time and CPU
-for interactive paths, reads only when I/O is the proven bottleneck — and measure all three.
+Artifact selection must declare its objective per statement — wall time for interactive
+paths, reads only when I/O is the proven bottleneck — and repeat CPU and wall-time runs
+before concluding anything at the 10–20 % level.
 
 ## What this means for the product
 
-1. **Deployment artifacts can express the fix for a table-valued-parameter statement.**
-   `RECOMPILE` is a Query Store hint; no code changes, reversible with
-   `sp_query_store_clear_hints`. This was the central open question and the answer is yes.
-2. **But the fix has a price, and on this workload the price is too high.** The durable
-   version is a rewrite that copies the parameter set into a temp table with statistics and
-   inlines the table-valued function. That reaches the same hash-join plan without
-   recompiling on every execution. It is exactly the residual class the runtime rewrite
-   product should own.
-3. **Indexes remain the safest first artifact.** They cannot regress the estimate, they are
-   upgrade-proof, and in this case they delivered a real 24 % cut on one statement.
+1. **Parameterization options are not the answer to a TVP cardinality problem.** Tested and
+   null. This is worth stating publicly, because it is the intuitive first suggestion and it
+   wastes a customer's change window.
+2. **No non-hammer deployment artifact fixes this class.** The knobs that work are plan
+   hammers with a worse trade. The durable fix is a rewrite that copies the parameter set
+   into a temp table with statistics and inlines the table-valued function: the optimizer
+   gets the truth once, chooses per-join strategies, and pays no compile on every call. The
+   `RECOMPILE` plan — 6,928 reads per execution — is the rewrite's performance target.
+3. **Indexes remain the safest first artifact.** They delivered a real 24 % cut on one
+   statement with no estimate risk.
 4. **The license's risk disclosure should be paired with a required before/after.** These
    numbers exist only because the workload was measured on the customer's schema. Selling
    "we will improve your queries" without that measurement is selling a guess.
@@ -198,10 +181,12 @@ for interactive paths, reads only when I/O is the proven bottleneck — and meas
 See the [bench repository](https://github.com/spe-investigator/Optimizely.Performance.SQL.Bench):
 
 ```
-tools/seed-bulk.sql          set-based 20k-page seed
-tools/matrix.ps1             artifact states with cold-cache protocol
-tools/matrix-analyze.ps1     statement x state pivot
-docs/harness.md              protocol and traps
+tools/seed-bulk.sql              set-based 20k-page seed
+tools/matrix.ps1                 artifact states with cold-cache, clean-plan-cache protocol
+tools/matrix-analyze.ps1         statement x state pivot
+tools/hint-validity.sql          proves each hint is accepted by the engine
+docs/harness.md                  protocol and traps
+docs/parameterization-results.md full parameterization matrix
 ```
 
 ## Limitations
