@@ -209,6 +209,16 @@ dotnet build src/Optimizely.Performance.SQL.Core/Optimizely.Performance.SQL.Core
 
 There is no solution file yet; build the projects directly.
 
+## Evidence
+
+Measured on a real CMS 12 database, with Query Store as the referee:
+
+- [Case study 001 — CMS 12 content-tree listing](docs/case-studies/001-cms12-content-tree-listing.md):
+  20,000 pages, eight statements, 750,961 logical reads per listing. Indexes, Query Store
+  hints and a recompile hint measured against a cold-cache baseline. The headline finding is
+  that `RECOMPILE` cuts reads 72 % yet raises CPU 45 % and wall time 61 % — artifact
+  selection has to optimise wall time, not reads.
+
 ## What is not here yet
 
 Being explicit, because the core reads more finished than the product is:
