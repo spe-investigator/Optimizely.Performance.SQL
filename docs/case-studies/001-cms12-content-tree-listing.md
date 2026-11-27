@@ -149,6 +149,37 @@ The estimate does not change, so the plan shape does not change — the win is a
 scan. It is small, it cannot regress the estimate, and it is upgrade-proof. A covering index
 on the language table did nothing: the primary key already serves that path.
 
+## Prototype: the rewrite
+
+The sections above measure hints. This is the residual class: a rewrite that removes the
+table-valued parameter from the outer statement.
+
+Mechanism: create `#items` from the TVP with a primary key, precompute the delayed scopes
+into `#delayed`, and run the same SELECT against the temp tables. The optimizer plans against
+statistics that reflect the actual batch instead of a TVP it cannot see.
+
+| Variant (2,000-row batch) | Reads / batch | Compile elapsed / execution | Wall / batch |
+|---|---:|---:|---:|
+| App baseline, after a statistics refresh | 28,383 | 0 | — |
+| Original text, fresh compile in isolation | 6,644 | 0 | 858 ms |
+| Original + `RECOMPILE` | 6,644 | 345 ms | 1,099 ms |
+| **Rewrite (temp table + statistics)** | **6,627** | **0** | **942 ms** |
+
+The rewrite matches the best available plan and pays no per-call compilation. It is the only
+variant that is both correct and cheap, and the only one that does not depend on the
+optimizer seeing a TVP it cannot estimate.
+
+**What is not explained yet.** The app's own execution produces 28,383 reads while an
+identical statement executed in isolation produces 6,644. The app's plan estimates the TVP at
+one row; the isolated plan estimates it at 2,000. The difference is not statistics (a full
+refresh moved the total only 5.6 %), not `@Threshold` (255 in every plan), and not the SET
+options tested. Candidates are how Optimizely binds the TVP and plan reuse across batches.
+The rewrite sidesteps the question rather than answering it — acceptable for a fix, but it
+should be stated plainly rather than presented as a solved root cause.
+
+Statistics maintenance is worth keeping on its own: a full `UPDATE STATISTICS` after a bulk
+load cut the property-scope insert 24 % and the listing total 5.6 %.
+
 ## The objective-function trap
 
 Reads are the most stable metric across runs, which is why they lead every table. They are
@@ -166,10 +197,11 @@ before concluding anything at the 10–20 % level.
    null. This is worth stating publicly, because it is the intuitive first suggestion and it
    wastes a customer's change window.
 2. **No non-hammer deployment artifact fixes this class.** The knobs that work are plan
-   hammers with a worse trade. The durable fix is a rewrite that copies the parameter set
-   into a temp table with statistics and inlines the table-valued function: the optimizer
-   gets the truth once, chooses per-join strategies, and pays no compile on every call. The
-   `RECOMPILE` plan — 6,928 reads per execution — is the rewrite's performance target.
+   hammers with a worse trade. The measured fix is the rewrite: 6,627 reads per batch against
+   a 28,383-read baseline, with no compile on every call. It removes the TVP from the outer
+   statement and lets the optimizer plan against statistics that reflect the real batch. The
+   `RECOMPILE` plan — 6,644-6,928 reads per execution — is what the rewrite reproduces without
+   the compile tax.
 3. **Indexes remain the safest first artifact.** They delivered a real 24 % cut on one
    statement with no estimate risk.
 4. **The license's risk disclosure should be paired with a required before/after.** These
