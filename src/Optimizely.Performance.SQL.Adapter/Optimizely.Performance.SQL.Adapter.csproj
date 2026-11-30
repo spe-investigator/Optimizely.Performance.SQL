@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <RootNamespace>Optimizely.Performance.SQL.Adapter</RootNamespace>
+    <AssemblyName>Optimizely.Performance.SQL.Adapter</AssemblyName>
+    <PackageId>Optimizely.Performance.SQL.Adapter</PackageId>
+    <Description>Version-agnostic composition root for the Optimizely SQL rewrite shim. Decorates the DbProviderFactory the host registered, so one package works with every CMS version whose data access resolves through a provider factory.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Optimizely.Performance.SQL.Core\Optimizely.Performance.SQL.Core.csproj" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="6.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="6.0.0" />
+  </ItemGroup>
+
+</Project>

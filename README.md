@@ -193,7 +193,9 @@ src/Optimizely.Performance.SQL.Core/     netstandard2.0 — shared by both CMS v
                       DatabaseCapabilities, SqlServerCapabilityProvider
   Diagnostics/        IRewriteObserver, RewriteEvent, CompositeRewriteObserver
 
-src/Optimizely.Performance.SQL.V12/      net6.0;net8.0 — CMS 12 adapter (csproj only so far)
+src/Optimizely.Performance.SQL.Adapter/  netstandard2.0 — composition root; decorates the
+                    registered DbProviderFactory. No Optimizely or SqlClient package
+                    reference, so it is not tied to a CMS version.
 ```
 
 The core targets `netstandard2.0` so one assembly serves .NET Framework 4.7.2 (CMS 11) and
@@ -209,14 +211,34 @@ dotnet build src/Optimizely.Performance.SQL.Core/Optimizely.Performance.SQL.Core
 
 There is no solution file yet; build the projects directly.
 
+## Usage
+
+```csharp
+// Startup.ConfigureServices — after the host has registered its provider factory
+// (for CMS 12: after services.AddCms()).
+services.AddOptimizelySqlRewrites(options =>
+{
+    options.ConfigurationPath = "config/approved-sql.json";
+    options.ShadowMode = true;          // first production soak: report, do not rewrite
+});
+```
+
+The extension replaces the registered `DbProviderFactory` with a decorating one, so every
+command the data layer creates is intercepted. A hosted-service verifier resolves the rewrite
+context and checks the active factory at startup: a malformed configuration file fails the
+deploy, and so does a later registration that would put the shim outside the command path.
+
+The adapter references no Optimizely assembly and no SqlClient package. The provider factory
+is read from the container (or located by reflection over `Microsoft.Data.SqlClient` /
+`System.Data.SqlClient`), so the same package works with every CMS version whose data access
+resolves through a provider factory.
+
 ## What is not here yet
 
 Being explicit, because the core reads more finished than the product is:
 
 - **No approved statements.** No `config/approved-sql.json`, no `approvals/` records, no
   sync tool to project one into the other. The engine has nothing to run.
-- **No CMS 12 adapter code.** `Optimizely.Performance.SQL.V12` is a csproj and a comment
-  explaining the intended `DiagnosticListener` subscription. No source files.
 - **No CMS 11 adapter at all.** The likely hook is subclassing
   `SqlServerDataStoreProvider`; not yet decided or written.
 - **No tests, no solution file, no CI.**
