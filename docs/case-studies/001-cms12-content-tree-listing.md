@@ -149,6 +149,18 @@ The estimate does not change, so the plan shape does not change — the win is a
 scan. It is small, it cannot regress the estimate, and it is upgrade-proof. A covering index
 on the language table did nothing: the primary key already serves that path.
 
+## Where the statement actually runs
+
+The property-load statement is not emitted by the client. It is inside
+`dbo.netContentListPaged`, together with the language, work-status and base-content loads.
+The client sends `CommandType.StoredProcedure` with the procedure name; the SQL inside runs
+server-side and is invisible to any client-side text rewrite.
+
+That changes the delivery mechanism, not the target: the rewrite ships as a **replacement
+procedure** (`netContentListPaged_optiperf_v1`) carrying the rewritten body, and the shim
+redirects the call (`RewriteKind.ProcedureRedirect`). The prototype numbers below remain the
+performance target for that body.
+
 ## Prototype: the rewrite
 
 The sections above measure hints. This is the residual class: a rewrite that removes the
