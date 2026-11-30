@@ -233,6 +233,26 @@ is read from the container (or located by reflection over `Microsoft.Data.SqlCli
 `System.Data.SqlClient`), so the same package works with every CMS version whose data access
 resolves through a provider factory.
 
+## Interception model
+
+CMS 12 emits SQL in two places, and they need different handling:
+
+1. **Client-emitted statements** — `SqlCommand.CommandText` is the statement itself. The
+   adapter subscribes to SqlClient's `SqlClientDiagnosticListener` (`WriteCommandBefore`),
+   matches the fingerprint and swaps the text for the duration of the execution. The command
+   stays a real `SqlCommand`, which matters because CMS code casts it back to that type.
+2. **Statements inside CMS stored procedures** — for example `dbo.netContentListPaged`, which
+   contains the whole multi-content load family. The client sees only a
+   `CommandType.StoredProcedure` call with the procedure name; the SQL inside is server-side
+   and cannot be rewritten from the client. These are handled with
+   `RewriteKind.ProcedureRedirect`: deploy an optimized copy under a new name and the shim
+   redirects the call.
+
+A `DbProviderFactory` decorator is deliberately not used. CMS 12 casts the command to the
+sealed `Microsoft.Data.SqlClient.SqlCommand` in places such as
+`DataAccessBase.CreateDataAdapter`, so a `DbCommand` wrapper fails at startup with
+`InvalidCastException`. The listener avoids the cast entirely.
+
 ## What is not here yet
 
 Being explicit, because the core reads more finished than the product is:

@@ -1,23 +1,20 @@
 using System;
-using System.Data.Common;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Optimizely.Performance.SQL.Ado;
 using Optimizely.Performance.SQL.Rewriting;
 
 namespace Optimizely.Performance.SQL.Adapter
 {
     /// <summary>
-    /// Proves at startup that the shim is actually in the command path, and that the
-    /// approved-SQL configuration loaded.
+    /// Proves at startup that the shim can intercept, and that the approved-SQL
+    /// configuration loaded.
     /// </summary>
     /// <remarks>
-    /// The failure this exists for is silent: a later registration of
-    /// <see cref="DbProviderFactory"/> wins the container, the decorator is never constructed,
-    /// and every query runs unrewritten with no error anywhere. Resolving the rewrite context
-    /// here also moves configuration parsing from the first request to startup, so a malformed
+    /// The failure this exists for is silent: a shim that never sees a command looks
+    /// completely healthy while nothing is rewritten. Resolving the rewrite context here also
+    /// moves configuration parsing from the first request to startup, so a malformed
     /// <c>approved-sql.json</c> fails the deploy instead of being swallowed by the
     /// fail-open execution path.
     /// </remarks>
@@ -40,19 +37,18 @@ namespace Optimizely.Performance.SQL.Adapter
             // Force configuration loading: a malformed document throws here, at startup.
             _services.GetRequiredService<RewriteContext>();
 
-            var factory = _services.GetService<DbProviderFactory>();
+            var sqlClientPresent = IsTypeAvailable("Microsoft.Data.SqlClient.SqlCommand", "Microsoft.Data.SqlClient")
+                || IsTypeAvailable("System.Data.SqlClient.SqlCommand", "System.Data.SqlClient");
 
-            if (factory is RewritingDbProviderFactory)
+            if (sqlClientPresent)
             {
                 return Task.CompletedTask;
             }
 
             FailureReason =
-                "AddOptimizelySqlRewrites is registered but the active DbProviderFactory is " +
-                (factory == null ? "null" : factory.GetType().FullName) +
-                ", so no command is intercepted. Register the extension after the host has " +
-                "registered its provider factory (for CMS 12: after services.AddCms()), and make " +
-                "sure nothing later replaces DbProviderFactory.";
+                "AddOptimizelySqlRewrites is registered but no SqlClient provider is loadable, so " +
+                "there is no diagnostic listener to intercept. The shim only supports hosts whose " +
+                "data access goes through Microsoft.Data.SqlClient or System.Data.SqlClient.";
 
             if (_options.FailIfNotIntercepting)
             {
@@ -65,6 +61,11 @@ namespace Optimizely.Performance.SQL.Adapter
         public Task StopAsync(CancellationToken cancellationToken)
         {
             return Task.CompletedTask;
+        }
+
+        private static bool IsTypeAvailable(string typeName, string assemblyName)
+        {
+            return Type.GetType(typeName + ", " + assemblyName, throwOnError: false) != null;
         }
     }
 }

@@ -3,7 +3,7 @@ using System.Data.Common;
 using System.Linq;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Optimizely.Performance.SQL.Ado;
+using Microsoft.Extensions.Hosting;
 using Optimizely.Performance.SQL.Configuration;
 using Optimizely.Performance.SQL.Diagnostics;
 using Optimizely.Performance.SQL.Rewriting;
@@ -11,30 +11,27 @@ using Optimizely.Performance.SQL.Rewriting;
 namespace Optimizely.Performance.SQL.Adapter
 {
     /// <summary>
-    /// Composition root for the rewrite shim. It decorates the
-    /// <see cref="DbProviderFactory"/> the host already registered, so every command the
-    /// data layer creates flows through the shim without a call site changing.
+    /// Composition root for the rewrite shim.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The adapter is deliberately version-agnostic and references no Optimizely assembly.
-    /// It works with any CMS version whose data access resolves a provider factory from the
-    /// service container (CMS 12 does this in <c>EPiServer.Data.DataInitialization</c>, and
-    /// CMS 11's equivalent can be wired the same way). Nothing here is named after a
-    /// version, and no version-specific package is required.
+    /// The adapter is version-agnostic: it references no Optimizely assembly and no SqlClient
+    /// package, and it is not named after a CMS version. It attaches to SqlClient's diagnostic
+    /// listener (listener name <c>SqlClientDiagnosticListener</c>), which both
+    /// <c>Microsoft.Data.SqlClient</c> and <c>System.Data.SqlClient</c> publish, and rewrites
+    /// <c>CommandText</c> immediately before execution.
     /// </para>
     /// <para>
-    /// Call it after the host has registered its provider factory — for CMS 12, after
-    /// <c>services.AddCms()</c>. A hosted-service verifier fails startup if the replacement
-    /// did not take effect, because a shim that silently sits outside the command path is
-    /// worse than one that refuses to start.
+    /// A <see cref="DbProviderFactory"/> decorator is deliberately not used. CMS 12 casts the
+    /// command to the sealed <c>SqlCommand</c> type in places such as
+    /// <c>DataAccessBase.CreateDataAdapter</c>, so any wrapper fails at startup. The listener
+    /// leaves the command object intact and is therefore safe with that code.
     /// </para>
     /// </remarks>
     public static class ServiceCollectionExtensions
     {
         /// <summary>
-        /// Replaces the registered <see cref="DbProviderFactory"/> with a decorating one and
-        /// registers the rewrite context it uses.
+        /// Registers the rewrite context and attaches the SqlClient diagnostic interceptor.
         /// </summary>
         /// <param name="services">The application service collection.</param>
         /// <param name="configure">Optional configuration of <see cref="RewriteOptions"/>.</param>
@@ -53,14 +50,9 @@ namespace Optimizely.Performance.SQL.Adapter
             services.AddSingleton(options);
             services.TryAddSingleton(CreateContext);
 
-            var inner = ProviderFactoryLocator.Find(services);
-
-            // Remove every existing registration, not just the first: a host that
-            // registered the factory twice would otherwise leave one of them live and
-            // silently bypass the shim.
-            services.RemoveAll<DbProviderFactory>();
-            services.AddSingleton<DbProviderFactory>(provider =>
-                new RewritingDbProviderFactory(inner, provider.GetRequiredService<RewriteContext>()));
+            services.AddSingleton<SqlClientDiagnosticsInterceptor>();
+            services.AddSingleton<IHostedService>(
+                provider => provider.GetRequiredService<SqlClientDiagnosticsInterceptor>());
 
             services.AddHostedService<RewriteRegistrationVerifier>();
 
