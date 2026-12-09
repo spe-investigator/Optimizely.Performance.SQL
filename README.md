@@ -214,8 +214,7 @@ There is no solution file yet; build the projects directly.
 ## Usage
 
 ```csharp
-// Startup.ConfigureServices — after the host has registered its provider factory
-// (for CMS 12: after services.AddCms()).
+// Startup.ConfigureServices (for CMS 12: alongside services.AddCms()).
 services.AddOptimizelySqlRewrites(options =>
 {
     options.ConfigurationPath = "config/approved-sql.json";
@@ -223,15 +222,17 @@ services.AddOptimizelySqlRewrites(options =>
 });
 ```
 
-The extension replaces the registered `DbProviderFactory` with a decorating one, so every
-command the data layer creates is intercepted. A hosted-service verifier resolves the rewrite
-context and checks the active factory at startup: a malformed configuration file fails the
-deploy, and so does a later registration that would put the shim outside the command path.
+Then deploy the replacement procedures under `procedures/` for every `ProcedureRedirect`
+entry you enable. The shipped procedures are never altered.
 
-The adapter references no Optimizely assembly and no SqlClient package. The provider factory
-is read from the container (or located by reflection over `Microsoft.Data.SqlClient` /
-`System.Data.SqlClient`), so the same package works with every CMS version whose data access
-resolves through a provider factory.
+The extension subscribes to SqlClient's diagnostic listener and rewrites or redirects each
+command immediately before it executes. A hosted-service verifier resolves the rewrite context
+at startup, so a malformed configuration file fails the deploy instead of being swallowed by
+the fail-open execution path.
+
+The adapter references no Optimizely assembly and no SqlClient package, and is not named after
+a CMS version: the command is reached through the listener payload as `DbCommand`, so the same
+package works with `Microsoft.Data.SqlClient` and `System.Data.SqlClient` hosts alike.
 
 ## Interception model
 
@@ -257,10 +258,16 @@ sealed `Microsoft.Data.SqlClient.SqlCommand` in places such as
 
 Being explicit, because the core reads more finished than the product is:
 
-- **No approved statements.** No `config/approved-sql.json`, no `approvals/` records, no
-  sync tool to project one into the other. The engine has nothing to run.
-- **No CMS 11 adapter at all.** The likely hook is subclassing
-  `SqlServerDataStoreProvider`; not yet decided or written.
+- **One approved entry, and no sync tool.** `OPT-0001` (`netContentListPaged` →
+  [`netContentListPaged_optiperf_v1`](procedures/netContentListPaged_optiperf_v1.sql)) is
+  approved for bench and shadow-mode use; see
+  [`approvals/OPT-0001-netContentListPaged.md`](approvals/OPT-0001-netContentListPaged.md).
+  `config/approved-sql.json` is hand-written until the approvals → JSON sync tool exists.
+- **No installer for replacement procedures.** `procedures/*.sql` is deployed by hand.
+- **Dependencies of a replacement are not hash-guarded.** `OPT-0001` relies on
+  `dbo.GetListPropertiesOverThreshold`; only the redirected procedure's own body is checked.
+- **CMS 11 is tabled.** `System.Data.SqlClient` publishes the same diagnostic listener, so the
+  adapter should attach unchanged, but nothing has been verified on CMS 11.
 - **No tests, no solution file, no CI.**
 - **`SqlServerCapabilityProvider` matches indexes by name only.** It reads `sys.indexes`
   and compares names. A precondition that really wants "an index leading on these key

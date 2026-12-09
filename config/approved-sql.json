@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "generatedBy": "Hand-written until the approvals sync tool exists. Source of truth: approvals/OPT-0001-netContentListPaged.md",
+  "statements": [
+    {
+      "id": "OPT-0001",
+      "title": "netContentListPaged: batch in a temp table, not a table variable",
+      "kind": "ProcedureRedirect",
+      "appliesTo": "V12",
+      "approvedBy": "Reignite Software Performance",
+      "approvedOn": "2026-12-09",
+      "approvalDocument": "approvals/OPT-0001-netContentListPaged.md",
+      "procedure": {
+        "originalName": "netContentListPaged",
+        "replacementName": "netContentListPaged_optiperf_v1",
+        "originalBodyHash": "3855450fa017d20c43c6a3db378d7d8bee1f1a4d26d7322e60535986220173bf"
+      },
+      "notes": "Table variable deferred compilation freezes the first call's row count into the cached plan. 2,000-id batch: 58,476 reads after a 1-id first compile, 19,256 with the replacement regardless of compile order.",
+      "enabled": true
+    }
+  ]
+}

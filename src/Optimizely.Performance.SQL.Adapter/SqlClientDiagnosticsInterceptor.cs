@@ -84,12 +84,6 @@ namespace Optimizely.Performance.SQL.Adapter
         /// <summary>Commands whose text was actually replaced since startup.</summary>
         public long RewritesApplied => Interlocked.Read(ref _rewritesApplied);
 
-        /// <summary>Most recent command text that looked like the target family; diagnostics only.</summary>
-        public string LastTargetText { get; private set; }
-
-        /// <summary>Fingerprint of <see cref="LastTargetText"/>; diagnostics only.</summary>
-        public string LastTargetFingerprint { get; private set; }
-
         /// <summary>Heads of the most recently observed commands, newest last; diagnostics only.</summary>
         public string[] RecentCommands
         {
@@ -173,14 +167,6 @@ namespace Optimizely.Performance.SQL.Adapter
                 if (string.IsNullOrEmpty(text))
                 {
                     return;
-                }
-
-                // Diagnostics: remember the last statement from the family we are targeting so
-                // a host can compare its fingerprint with the approved configuration.
-                if (text.IndexOf("DelayedScopes", StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    LastTargetText = text;
-                    LastTargetFingerprint = Fingerprinting.SqlFingerprint.Compute(text);
                 }
 
                 // Diagnostics: remember recent command shapes so a host can see whether the
