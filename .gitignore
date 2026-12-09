@@ -42,3 +42,5 @@ appsettings.*.local.json
 ## Fleet survey output. Names customers, servers and their configuration
 ## weaknesses, so it stays local and out of the repository.
 docs/survey/
+bin/
+obj/
