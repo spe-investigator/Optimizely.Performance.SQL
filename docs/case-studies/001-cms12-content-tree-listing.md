@@ -256,6 +256,46 @@ there the same property load spent 7.2 s.
 Statistics maintenance is worth keeping on its own: a full `UPDATE STATISTICS` after a bulk load
 cut the property-scope insert 24 % and the listing total 5.6 %.
 
+## The second statement: the child list
+
+A quarter of the redirected listing's reads came from a statement OPT-0001 never touched: the child
+list, a SQL batch embedded in `EPiServer.dll` that returns the parent's child ids in display order.
+It has the same disease through ordinary parameter sniffing. Its plans are compiled for whichever
+parent is listed first, so after a small folder a 20,000-child listing reads 120,219 pages against
+1,565 when compiled for itself.
+
+OPT-0002 rewrites it as a hybrid. Folders above the shipped SQL's own "large folder" boundary of
+10,000 children read a temp table of their children; smaller folders run the shipped SQL verbatim.
+The 20,000-child call drops to **3,382 reads and 26.6 ms (from 41.8 ms)**. All 275 equivalence
+cases were identical (7 parents × 9 child-order rules × 5 language inputs, exact row order), the
+harness caught both defects planted to test it, and the CMS returned the same 20,000-id order with
+and without the rewrite.
+
+An always-on version was measured and rejected: creating a temp table on every call made small
+folders 7× more expensive in reads, and for 100–3,000 children it read more than the shipped plan.
+
+Both rewrites together, through the CMS:
+
+| Whole listing | Baseline | OPT-0001 + OPT-0002 | Change |
+|---|---:|---:|---:|
+| Logical reads | 799,592 / 799,717 | 247,641 / 247,644 | **−69 %** |
+| SQL CPU | 722 / 557 ms | 841 / 970 ms | +35 % |
+| Request wall time | 3.85 / 3.46 s | 4.08 / 4.01 s | slightly worse |
+
+## Reads are not time on an in-memory host
+
+Every large read reduction above was bought with CPU. With accurate row counts the optimizer prefers
+hash joins, scans and parallelism, which touch far fewer pages and cost more CPU than thousands of
+seeks into pages that are already in memory. The child-list sweep makes it concrete: below roughly
+5,000–10,000 children the "bad" seek plan is *faster* than the low-read scan plan on this host
+(500 children: 1.1 ms against 5.5 ms), even though it reads more than twice as many pages.
+
+The Azure Basic measurements at the top of this study point the other way: the same listing took
+13–18 s there, with the property load alone spending 7.2 s. Where memory or I/O is constrained, page
+reads become physical reads and throttled I/O, and a 3–4× read reduction should become real time.
+That has not been measured yet. Until it is, the read reductions in this study are proven and the
+speed-ups are not.
+
 ## The objective-function trap
 
 Reads are the most stable metric across runs, which is why they lead every table. They are
