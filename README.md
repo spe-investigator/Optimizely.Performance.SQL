@@ -254,6 +254,17 @@ sealed `Microsoft.Data.SqlClient.SqlCommand` in places such as
 `DataAccessBase.CreateDataAdapter`, so a `DbCommand` wrapper fails at startup with
 `InvalidCastException`. The listener avoids the cast entirely.
 
+## Evidence
+
+Measured on a real CMS 12 database, with Query Store as the referee:
+
+- [Case study 001 — CMS 12 content-tree listing](docs/case-studies/001-cms12-content-tree-listing.md):
+  20,000 pages. The expensive statements run inside `netContentListPaged` against a table
+  variable whose plan is compiled for the first call (11k–58k reads per 2,000-id batch depending
+  on that call). Parameterization options are measured null; `RECOMPILE` cuts reads but makes
+  the listing slower. A replacement procedure selected by a redirect cuts the listing 43 % in
+  logical reads with identical results, at +18 % SQL CPU on an unconstrained host.
+
 ## What is not here yet
 
 Being explicit, because the core reads more finished than the product is:
