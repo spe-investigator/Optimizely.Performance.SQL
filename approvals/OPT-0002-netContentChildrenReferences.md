@@ -1,4 +1,4 @@
-# OPT-0002 — `netContentChildrenReferences`: large folders read a temp table of their children
+# OPT-0002 — `netContentChildrenReferences`: plans per folder-size tier
 
 | | |
 |---|---|
@@ -28,9 +28,15 @@ CMS 12 listing.
 
 ## The change
 
-The shipped header and order-rule lookup run unchanged, followed by one new test:
+The shipped header and order-rule lookup run unchanged. Then the parent's child count picks one
+of three copies of the shipped remainder, so each copy's plans are compiled only for folders of its
+own size:
 
-- **≤ 10,000 children** — the shipped SQL, **verbatim** (verified byte-identical apart from
+- **≤ 250 children** — the shipped SQL with `OPTION (OPTIMIZE FOR (@ParentID = 0))` on each of its
+  four result statements. That compiles them for a parent with no children, so seek plans, whatever
+  folder is listed first. This is an estimate hint, not a forced plan: the optimizer still chooses
+  the plan for that estimate. Local variables are renamed (`@optiperfSmall…`).
+- **251–10,000 children** — the shipped SQL, **verbatim** (verified byte-identical apart from
   indentation). 10,000 is the boundary the shipped batch itself uses for a "large folder".
 - **> 10,000 children** — the same statements, rewritten to join `#children`, a temp table of the
   parent's child ids filled by a covering range seek on `IDX_tblContent_fkParentID`. Statements that
@@ -43,6 +49,23 @@ The shipped header and order-rule lookup run unchanged, followed by one new test
 The generator fails if any substitution does not match the exact expected number of times, so a
 CMS upgrade that moves the text breaks the build of the rewrite instead of producing a partial one.
 A changed text also changes the fingerprint, so the shim stops matching and the shipped SQL runs.
+
+## Why 250
+
+Measured per call, each folder's plan compiled for itself vs the hinted seek plan:
+
+| Children | Shipped plan for itself | Seek plan (hinted) |
+|---:|---:|---:|
+| 100 | 648 reads | 613 reads |
+| 250 | 1,604 | 1,513 |
+| 500 | 1,422 (4.7 ms CPU) | 3,022 (0.6 ms CPU) |
+| 1,000 | 1,493 | 6,029 |
+| 5,000 | 1,867 | 30,089 |
+
+Up to 250 the seek plan reads less; from 500 the shipped scan plans read less (at more CPU). The
+small tier stops at 250 so the hint is only applied where it wins on reads. `OPTIMIZE FOR UNKNOWN`
+was also measured and rejected: the large folders skew the average density, so it compiled the
+large plan every time (1,951 reads per small-folder call).
 
 ## Why a threshold, and why 10,000
 
@@ -66,12 +89,15 @@ CMS calls it. Inputs: 7 parents (20,000, 5,000 and 12 children, the root, a leaf
 missing id) × 9 child-order rules × 5 language inputs (`en`, `EN`, `sv`, empty, unknown). Rules 0 and
 6 have no `ORDER BY` and are compared as multisets.
 
-**275 of 275 identical.** Sort keys on the bench data are unique, so every ordered case has exactly
+**275 of 275 identical** for the two-tier version. After the small tier was added the run was
+widened to 12 parents (adding folders of 25, 100, 250, 500, 1,000 and 5,000 children, covering
+both sides of each boundary): **500 of 500 identical.** Sort keys on the bench data are unique, so every ordered case has exactly
 one correct order.
 
 The harness was checked against two planted defects in the large path: a reversed sort direction
 (caught in exactly the 3 cases that reach that branch) and a dropped child (caught in all 45 cases
-for the 20,000-child folder).
+for the 20,000-child folder). A third, in the small tier (a reversed `PeerOrder` and a wrong
+creation-date column), failed 33 cases.
 
 Through the CMS, the 20,000-child listing returned the identical id order in all four end-to-end
 runs (baseline and rewritten, alternated).
@@ -83,7 +109,8 @@ runs (baseline and rewritten, alternated).
 | 20,000 children, reads | 120,219 | **3,382** |
 | 20,000 children, wall per call | 41.8 ms | **26.6 ms** |
 | ≤ 10,000 children | — | shipped plan, +2–3 reads for the count |
-| Small folder (12 children), per call | 80 reads, 0.23 ms | 82 reads, 0.31 ms |
+| Small folder (12 children), per call | 80 reads, 0.23 ms | 82 reads, 0.25 ms |
+| Small folder **after a large folder compiled first** | 1,950 reads, 8.2 ms | **84 reads, 0.25 ms** |
 | Recompiles, alternating small/large ×10 | 0 | 2 |
 
 In the live CMS listing the statement went from 120,105 reads and 41 ms CPU to 2,826 reads and
@@ -91,13 +118,11 @@ In the live CMS listing the statement went from 120,105 reads and 41 ms CPU to 2
 
 ## Residual risk
 
-- Folders of 500–10,000 children keep the shipped behaviour, including its compile-order
-  dependence (up to ~60k reads at 10,000 children when compiled for a small folder).
-- **A reverse case exists in the shipped batch and is not addressed here.** If the batch is first
-  compiled for a large folder, small folders reuse its scan plan: 1,950 reads and 9.2 ms per call
-  instead of 80 reads and 0.23 ms. OPT-0002 neither causes nor fixes this. Fixing it requires
-  steering the small path's estimate (for example `OPTIMIZE FOR (@ParentID = 0)`), which is a hint and
-  needs a separate decision.
+- Folders of 251–10,000 children keep the shipped behaviour, but only among themselves: the
+  first mid-size folder sets the plan for the others. The spread is much narrower than before
+  (a 500-child folder measured 1,422 reads whichever tier compiled first).
+- The small tier carries a hint. It was approved by the product owner on 2026-12-09 as an estimate
+  hint, distinct from forcing a plan or `RECOMPILE`.
 - Fewer reads came with more CPU on an unconstrained host. The trade must be measured on the
   customer's tier.
 

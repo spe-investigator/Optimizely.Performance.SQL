@@ -36,10 +36,143 @@ SET NOCOUNT ON
 
 SELECT @ChildOrderRule = ChildOrderRule FROM tblContent WHERE pkID=@ParentID
 
--- optiperf OPT-0002: folders above the shipped "large folder" boundary (10000 children) read a
--- temp table of the parent's children, so their plans are compiled for the real child count
--- rather than for whichever parent was listed first. Smaller folders run the shipped SQL verbatim.
-IF ((SELECT COUNT(*) FROM tblContent WHERE fkParentID = @ParentID) <= 10000)
+-- optiperf OPT-0002: three tiers by child count, so each tier's plans are compiled for folders
+-- of its own size rather than for whichever folder was listed first.
+--   <= 250     shipped SQL, each statement hinted OPTIMIZE FOR (@ParentID = 0) (seek plans)
+--   <= 10000   shipped SQL verbatim
+--   >  10000   shipped SQL against a temp table of the parent's children (10000 is the
+--              shipped "large folder" boundary)
+DECLARE @optiperfChildCount INT = (SELECT COUNT(*) FROM tblContent WHERE fkParentID = @ParentID)
+IF (@optiperfChildCount <= 250)
+BEGIN
+
+    IF (@ChildOrderRule = 4)
+    BEGIN
+        SELECT
+            pkID AS ContentLinkID, ContentType, fkContentTypeID as ContentTypeID, IsLeafNode
+        FROM
+            tblContent
+        WHERE
+            fkParentID=@ParentID
+        ORDER BY
+            PeerOrder ASC
+        OPTION (OPTIMIZE FOR (@ParentID = 0))
+    END
+    ELSE
+    BEGIN
+        DECLARE @optiperfSmallLanguageBranchID INT = -1
+        SELECT @optiperfSmallLanguageBranchID = pkID FROM tblLanguageBranch WHERE LOWER(LanguageID)=LOWER(@LanguageID)
+        DECLARE @optiperfSmallIsLargeFolder INT
+        SET @optiperfSmallIsLargeFolder = (SELECT CASE WHEN COUNT(*) > 10000 THEN 1 ELSE 0 END FROM tblContent WHERE fkParentID = @ParentID)
+
+        IF (@optiperfSmallLanguageBranchID = -1 OR @LanguageID = '')
+            BEGIN
+            --Special treatment for large folders when sorting by name, forcing index usage to avoid clustered index scans
+            IF (@optiperfSmallIsLargeFolder = 1 AND @ChildOrderRule = 3)
+            BEGIN
+                SELECT
+                    pkID AS ContentLinkID, ContentType, fkContentTypeID as ContentTypeID, IsLeafNode
+                FROM
+                    tblContent AS P
+                INNER JOIN
+                    tblContentLanguage AS PL WITH (INDEX(IDX_tblContentLanguage_Name))                
+                    ON PL.fkContentID = P.pkID
+                WHERE
+                    P.fkParentID = @ParentID AND P.fkMasterLanguageBranchID = PL.fkLanguageBranchID
+                ORDER BY Name
+            END
+            ELSE 
+                BEGIN
+                    SELECT
+                        pkID AS ContentLinkID, ContentType, fkContentTypeID as ContentTypeID, IsLeafNode
+                    FROM
+                        tblContent AS P
+                    INNER JOIN
+                        tblContentLanguage AS PL ON PL.fkContentID = P.pkID
+                    WHERE
+                        P.fkParentID = @ParentID AND P.fkMasterLanguageBranchID = PL.fkLanguageBranchID
+                    ORDER BY
+                        CASE
+                            WHEN @ChildOrderRule = 1 THEN PL.Created
+                        END DESC,
+                        CASE
+                            WHEN @ChildOrderRule = 1 THEN pkID
+                        END DESC,
+                        CASE
+                            WHEN @ChildOrderRule = 2 THEN PL.Created
+                        END ASC,
+                        CASE
+                            WHEN @ChildOrderRule = 2 THEN pkID
+                        END ASC,
+                        CASE
+                            WHEN @ChildOrderRule = 3 THEN PL.Name
+                        END ASC,
+                        CASE
+                            WHEN @ChildOrderRule = 5 THEN Changed
+                        END DESC,
+
+                        CASE
+                            WHEN @ChildOrderRule = 7 THEN StartPublish
+                        END ASC,
+                        CASE
+                            WHEN @ChildOrderRule = 8 THEN StartPublish
+                        END DESC
+                    OPTION (OPTIMIZE FOR (@ParentID = 0))
+                END
+            END
+        ELSE
+        BEGIN
+            IF (@ChildOrderRule = 7 OR @ChildOrderRule = 8)
+            BEGIN
+                SELECT pkID AS ContentLinkID, ContentType, fkContentTypeID AS ContentTypeID, IsLeafNode
+                FROM tblContent AS P
+                         LEFT JOIN
+                     tblContentLanguage AS PL ON PL.fkContentID = P.pkID AND PL.fkLanguageBranchID = @optiperfSmallLanguageBranchID
+                         LEFT JOIN
+                     tblContentLanguage AS PL2 ON PL2.fkContentID = P.pkID AND PL2.fkLanguageBranchID = P.fkMasterLanguageBranchID
+                WHERE P.fkParentID = @ParentID
+                ORDER BY
+                    CASE WHEN @ChildOrderRule = 7 THEN COALESCE(PL.StartPublish, PL2.StartPublish) END,
+                    CASE WHEN @ChildOrderRule = 8 THEN COALESCE(PL.StartPublish, PL2.StartPublish) END DESC
+                OPTION (OPTIMIZE FOR (@ParentID = 0))
+            END
+            ELSE
+            BEGIN
+                SELECT
+                    pkID AS ContentLinkID, ContentType, fkContentTypeID as ContentTypeID, IsLeafNode
+                FROM
+                    tblContent AS P
+                LEFT JOIN
+                    tblContentLanguage AS PL ON PL.fkContentID = P.pkID AND PL.fkLanguageBranchID = @optiperfSmallLanguageBranchID
+                LEFT JOIN
+    	            tblContentLanguage AS PL2 ON PL2.fkContentID = P.pkID AND PL2.fkLanguageBranchID = P.fkMasterLanguageBranchID
+                WHERE
+                    P.fkParentID = @ParentID
+                ORDER BY
+                    CASE
+                        WHEN @ChildOrderRule = 1 THEN COALESCE(PL.Created, PL2.Created)
+                    END DESC,
+                    CASE
+                        WHEN @ChildOrderRule = 1 THEN PL.fkContentID
+                    END DESC,
+                    CASE
+                        WHEN @ChildOrderRule = 2 THEN COALESCE(PL.Created, PL2.Created)
+                    END ASC,
+                    CASE
+                        WHEN @ChildOrderRule = 2 THEN PL.fkContentID
+                    END ASC,
+                    CASE
+                        WHEN @ChildOrderRule = 3 THEN COALESCE(PL.Name, PL2.Name)
+                    END ASC,
+                    CASE
+                        WHEN @ChildOrderRule = 5 THEN COALESCE(PL.Changed, PL2.Changed)
+                    END DESC
+                OPTION (OPTIMIZE FOR (@ParentID = 0))
+            END
+        END
+    END
+END
+ELSE IF (@optiperfChildCount <= 10000)
 BEGIN
 
     IF (@ChildOrderRule = 4)
