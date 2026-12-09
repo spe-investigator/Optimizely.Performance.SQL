@@ -4,12 +4,19 @@
 slow, can a deployment-time artifact — an index, a database setting, a Query Store hint —
 fix it without changing application code, and without forcing a plan?
 
-**Short answer.** For this statement family, no. The root cause is a table-valued
-parameter's cardinality. Parameterization options do not change it, because they govern how
-*parameter values* are estimated and a TVP has no statistics to estimate from. Every knob
-that does change the plan is a hammer — `RECOMPILE`, `HASH JOIN`, `FORCE ORDER` — and each
-trades CPU and wall time for fewer reads. The durable fix is a rewrite. Indexes remain a
-small, safe win that does not touch the estimate.
+**Short answer.** Not with a hint or a setting, and the reason is subtler than it first looks.
+The expensive statements all run inside the stored procedure `dbo.netContentListPaged`, against
+a table variable. SQL Server estimates a table variable from its row count at **first compile**
+and caches that plan, so whichever call happens to compile it decides the cost of every 2,000-id
+batch after it. Parameterization options do not touch that estimate. Every knob that does change
+the plan is a hammer — `RECOMPILE`, `HASH JOIN`, `FORCE ORDER` — and each trades CPU and wall
+time for fewer reads.
+
+What does fix it is a **replacement procedure**, deployed alongside the shipped one and
+selected at runtime by a redirect. It cuts the listing's logical reads 43 % through the live CMS,
+with result sets verified identical. On an unconstrained host it also costs 18 % more SQL CPU, so
+whether it is a net win depends on the customer's bottleneck. Indexes remain a small, safe win
+that does not touch the estimate.
 
 This case exists because the alternative is opinion. Every number below was measured with
 Query Store against a real CMS 12 database.
@@ -156,41 +163,98 @@ The property-load statement is not emitted by the client. It is inside
 The client sends `CommandType.StoredProcedure` with the procedure name; the SQL inside runs
 server-side and is invisible to any client-side text rewrite.
 
-That changes the delivery mechanism, not the target: the rewrite ships as a **replacement
-procedure** (`netContentListPaged_optiperf_v1`) carrying the rewritten body, and the shim
-redirects the call (`RewriteKind.ProcedureRedirect`). The prototype numbers below remain the
-performance target for that body.
+That changes the delivery mechanism: the fix ships as a **replacement procedure**
+(`netContentListPaged_optiperf_v1`), and the shim redirects the call
+(`RewriteKind.ProcedureRedirect`). The shipped procedure is never altered.
 
-## Prototype: the rewrite
+## Root cause: the plan is compiled for the first call
 
-The sections above measure hints. This is the residual class: a rewrite that removes the
-table-valued parameter from the outer statement.
+Inside the procedure, the batch is copied into a table variable, `@ContentItems`, and seven
+statements read it. From compatibility level 150, SQL Server uses *table variable deferred
+compilation*: the table variable is estimated from its row count at first compile, and that
+plan is cached. A table variable has no statistics and never triggers a recompile on its own,
+so the cached plan keeps whatever row count it was compiled for.
 
-Mechanism: create `#items` from the TVP with a primary key, precompute the delayed scopes
-into `#delayed`, and run the same SELECT against the temp tables. The optimizer plans against
-statistics that reflect the actual batch instead of a TVP it cannot see.
+Measured directly by calling the procedure the way the CMS does (one 2,000-id batch, five runs,
+after clearing the plan cache and priming it with one call):
 
-| Variant (2,000-row batch) | Reads / batch | Compile elapsed / execution | Wall / batch |
+| Plan compiled on | Logical reads per 2,000-id batch |
+|---|---:|
+| a 2,000-id call | 11,189 |
+| a 1-id call | **58,476** |
+
+The 1-id compile reproduces, statement for statement, the plan measured through the CMS on
+Azure SQL at the top of this study: property load 28.6k (30.4k on Azure), language UPDATE
+10,007, language load 10,139, work status 6,007, base content 4,007, access 4,007. That was
+also the "app versus isolated statement" gap an earlier draft of this study left open: the
+isolated statement was compiled for 2,000 rows, the app's plan for a handful.
+
+On a live site the first call after a compile, a failover, a statistics update or a plan eviction
+is usually small — a page with three children — so the expensive plan is the likely steady state.
+The bench site reached it naturally: its warm-up calls compiled the procedure for a few ids.
+
+This also explains the hint results above. `RECOMPILE` worked because it re-estimates the table
+variable on every execution; parameterization options do nothing because this is not a parameter
+value.
+
+## The fix: a replacement procedure
+
+`netContentListPaged_optiperf_v1` keeps the signature, result sets, column names and types,
+`ORDER BY` clauses and early returns of the shipped procedure. The only structural change is
+that every statement reading the batch reads a heap temp table, `#items`, instead of the table
+variable. Temp tables carry statistics and recompile automatically when their row count changes
+materially, so the optimizer re-plans for a large batch without a hint and without a forced plan.
+
+> **Environment change.** The Azure SQL lab used above was retired on 2026-11-30. The procedure
+> was measured on a rebuilt bench: the same CMS 12.35 site, the same 20,000-page shape, on local
+> SQL Server 2022 Developer at compatibility level 160 with Query Store and read-committed
+> snapshot on. Logical reads carry across engines; CPU and wall time do not.
+
+**Per batch**, priming the plan cache with each kind of first call:
+
+| Procedure | Compiled on a 2,000-id call | Compiled on a 1-id call |
+|---|---:|---:|
+| Shipped `netContentListPaged` | 11,189 reads | 58,476 reads |
+| `netContentListPaged_optiperf_v1` | 19,254 reads | 19,256 reads |
+
+The replacement removes the dependence on compile order. Its best case is worse than the shipped
+procedure's lucky best case: with accurate estimates the optimizer chooses 2,000 seeks for the
+work-status load (6,409 reads against 78), and a copy that feeds
+`GetListPropertiesOverThreshold`, which only accepts the table-variable type, costs 2,330. A
+clustered index on `#items` was tried and rejected: it made the replacement sensitive to compile
+order again (19,265 / 23,286).
+
+**Equivalence.** Every result set was compared with the shipped procedure's — count, column names
+and types, every row as a multiset, and the `ORDER BY` order — on seven inputs: the 2,000-id batch,
+one id, the system pages, a missing id, live and missing ids together, duplicate ids and an empty
+batch. All seven were identical.
+
+**End to end through the CMS.** Each state: plan cache cleared, application restarted, a small
+listing first (the start page's children), then the 20,000-child listing measured with Query
+Store. Only the redirect's `enabled` flag differs between states. Baseline and redirect were
+alternated twice.
+
+| Whole listing, all statements | Baseline | Redirect | Change |
 |---|---:|---:|---:|
-| App, reused plan (outer 28,383 + TVF 6,191) | **~34,600** | 0 | — |
-| Original text, fresh compile in isolation | 6,644 | 0 | 858 ms |
-| Original + `RECOMPILE` | 6,644 | 345 ms | 1,099 ms |
-| **Rewrite (temp table + statistics)** | **6,627** | **0** | **942 ms** |
+| Logical reads | 799,395 / 799,402 | 457,406 / 457,403 | **−43 %** |
+| SQL CPU | 453 / 460 ms | 536 / 558 ms | **+18 %** |
+| SQL duration | 1,392 / 1,388 ms | 1,555 / 1,578 ms | +12 % |
+| Request wall time | 3.53 / 3.06 s | 3.12 / 3.32 s | within noise |
+| Calls redirected | 0 | 11 (warm-up + 10 batches) | |
 
-The rewrite matches the best available plan and pays no per-call compilation. It is the only
-variant that is both correct and cheap, and the only one that does not depend on the
-optimizer seeing a TVP it cannot estimate.
+The redirect worked: all eleven calls went to the replacement, Query Store shows the replacement's
+statements and none of the shipped procedure's, and the listing returned all 20,000 children.
 
-**What is not explained yet.** The app's outer statement produces 28,383 reads while the same
-statement executed in isolation produces the good plan (6,644 for the whole batch). The app's
-plan estimates the TVP at one row; the isolated plan estimates it at 2,000. The difference is
-not statistics (a full refresh moved the total only 5.6 %), not `@Threshold` (255 in every
-plan), and not the SET options tested. Candidates are how Optimizely binds the TVP and plan
-reuse across batches. The rewrite sidesteps the question rather than answering it — acceptable
-for a fix, but it should be stated plainly rather than presented as a solved root cause.
+**The extra CPU is plan shape, not recompilation.** The replacement's statements compile about
+twice per listing (once for the small warm-up, once when the batch grows to 2,000), not once per
+batch. With accurate estimates the optimizer chose hash joins and sorts that read far fewer pages
+but use more CPU: the language load went from 101,402 reads and 34 ms of CPU to 1,620 reads and
+72 ms. The optimizer prices a page read as if it might be physical. On this host everything is in
+memory, so reads are nearly free and CPU decides. On a DTU-bound Azure tier the opposite holds:
+there the same property load spent 7.2 s.
 
-Statistics maintenance is worth keeping on its own: a full `UPDATE STATISTICS` after a bulk
-load cut the property-scope insert 24 % and the listing total 5.6 %.
+Statistics maintenance is worth keeping on its own: a full `UPDATE STATISTICS` after a bulk load
+cut the property-scope insert 24 % and the listing total 5.6 %.
 
 ## The objective-function trap
 
@@ -208,15 +272,18 @@ before concluding anything at the 10–20 % level.
 1. **Parameterization options are not the answer to a TVP cardinality problem.** Tested and
    null. This is worth stating publicly, because it is the intuitive first suggestion and it
    wastes a customer's change window.
-2. **No non-hammer deployment artifact fixes this class.** The knobs that work are plan
-   hammers with a worse trade. The measured fix is the rewrite: 6,627 reads per batch against
-   a 28,383-read baseline, with no compile on every call. It removes the TVP from the outer
-   statement and lets the optimizer plan against statistics that reflect the real batch. The
-   `RECOMPILE` plan — 6,644-6,928 reads per execution — is what the rewrite reproduces without
-   the compile tax.
-3. **Indexes remain the safest first artifact.** They delivered a real 24 % cut on one
+2. **No non-hammer setting or hint fixes this class; a replacement procedure does.** It is
+   delivered without touching application code or the shipped procedure, selected by a redirect
+   that withdraws itself if a CMS upgrade changes the shipped body, and rolled back by flipping
+   one flag. It takes the cost of a 2,000-id batch from a compile-order lottery (11k–58k reads)
+   to a constant 19k.
+3. **Fewer reads is not automatically faster.** Through the CMS the replacement cut reads 43 %
+   and added 18 % SQL CPU on an unconstrained host. On I/O- or DTU-bound tiers that should be a
+   clear win; on CPU-bound hosts it may be a small loss. That is the decision the
+   customer-database before/after exists to make.
+4. **Indexes remain the safest first artifact.** They delivered a real 24 % cut on one
    statement with no estimate risk.
-4. **The license's risk disclosure should be paired with a required before/after.** These
+5. **The license's risk disclosure should be paired with a required before/after.** These
    numbers exist only because the workload was measured on the customer's schema. Selling
    "we will improve your queries" without that measurement is selling a guess.
 
@@ -229,16 +296,26 @@ tools/seed-bulk.sql              set-based 20k-page seed
 tools/matrix.ps1                 artifact states with cold-cache, clean-plan-cache protocol
 tools/matrix-analyze.ps1         statement x state pivot
 tools/hint-validity.sql          proves each hint is accepted by the engine
+tools/proc-bench.ps1             procedure equivalence, compile-order and per-statement breakdown
+tools/e2e-redirect.ps1           baseline vs redirect through the live CMS
 docs/harness.md                  protocol and traps
 docs/parameterization-results.md full parameterization matrix
+docs/procedure-redirect.md       the replacement procedure, measured
 ```
+
+The replacement procedure and its approval record are in the product repository:
+`procedures/netContentListPaged_optiperf_v1.sql` and `approvals/OPT-0001-netContentListPaged.md`.
 
 ## Limitations
 
 - One workload (child listing) and one CMS version. Other statement families may respond
   differently.
-- Synthetic content: realistic shape, not a real customer's tree.
-- Azure SQL Basic tier; higher tiers change the I/O/CPU balance.
+- Synthetic content: realistic shape, not a real customer's tree. One enabled language and no
+  list properties above the long-string threshold, so those paths of the replacement are covered
+  by the equivalence check only where the data exercises them.
+- Two environments: the hint matrix on Azure SQL Basic, the replacement procedure on local SQL
+  Server 2022 after the Azure lab was retired. Logical reads compare across them; CPU and wall
+  time do not, and the replacement's CPU trade has not been measured on an Azure tier.
 - Front-end routing is license-gated, so the workload is driven through the CMS data-access
   APIs rather than HTTP. The statements are the platform's own.
 - 20,000 pages is a small-to-medium tree; DXP sites can be an order of magnitude larger,
