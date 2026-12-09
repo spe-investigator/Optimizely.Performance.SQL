@@ -133,6 +133,13 @@ namespace Optimizely.Performance.SQL.Rewriting
         /// written against — a CMS upgrade has changed it. Worth alerting on: the
         /// replacement needs re-deriving against the new body.
         /// </summary>
-        OriginalProcedureDrifted = 9
+        OriginalProcedureDrifted = 9,
+
+        /// <summary>
+        /// Matched, but a function or procedure the replacement depends on no longer
+        /// hashes to what the replacement was written against. Same remedy as
+        /// <see cref="OriginalProcedureDrifted"/>: re-derive the replacement.
+        /// </summary>
+        DependencyDrifted = 10
     }
 }

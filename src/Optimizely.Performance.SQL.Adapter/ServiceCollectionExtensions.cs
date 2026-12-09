@@ -78,7 +78,7 @@ namespace Optimizely.Performance.SQL.Adapter
                 {
                     statement.Procedure.OriginalName,
                     statement.Procedure.ReplacementName
-                })
+                }.Concat(statement.Procedure.DependencyHashes?.Keys ?? Enumerable.Empty<string>()))
                 .Where(name => !string.IsNullOrWhiteSpace(name))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();

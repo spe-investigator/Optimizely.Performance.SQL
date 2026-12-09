@@ -36,12 +36,11 @@ SET NOCOUNT ON
 
 SELECT @ChildOrderRule = ChildOrderRule FROM tblContent WHERE pkID=@ParentID
 
--- optiperf OPT-0002: three tiers by child count, so each tier's plans are compiled for folders
--- of its own size rather than for whichever folder was listed first.
---   <= 250     shipped SQL, each statement hinted OPTIMIZE FOR (@ParentID = 0) (seek plans)
---   <= 10000   shipped SQL verbatim
---   >  10000   shipped SQL against a temp table of the parent's children (10000 is the
---              shipped "large folder" boundary)
+-- optiperf OPT-0002: three copies of the shipped statements, chosen by child count, so a folder
+-- only shares plans with folders of its own size class. See make-opt0002.js for the reasoning.
+--   <= 250     each statement hinted OPTIMIZE FOR (@ParentID = 0) (seek plans)
+--   <= 10000   verbatim
+--   >  10000   compiled when first reached, for the first large folder listed
 DECLARE @optiperfChildCount INT = (SELECT COUNT(*) FROM tblContent WHERE fkParentID = @ParentID)
 IF (@optiperfChildCount <= 250)
 BEGIN
@@ -299,42 +298,40 @@ BEGIN
 END
 ELSE
 BEGIN
-    SELECT pkID AS ChildID INTO #children FROM tblContent WHERE fkParentID = @ParentID
+    CREATE TABLE #optiperfDeferCompile (x int)
 
     IF (@ChildOrderRule = 4)
     BEGIN
         SELECT
             pkID AS ContentLinkID, ContentType, fkContentTypeID as ContentTypeID, IsLeafNode
         FROM
-            #children AS C
-        INNER JOIN
-            tblContent ON tblContent.pkID = C.ChildID
+            tblContent
+        WHERE
+            fkParentID=@ParentID AND NOT EXISTS (SELECT 1 FROM #optiperfDeferCompile)
         ORDER BY
             PeerOrder ASC
     END
     ELSE
     BEGIN
-        DECLARE @optiperfLanguageBranchID INT = -1
-        SELECT @optiperfLanguageBranchID = pkID FROM tblLanguageBranch WHERE LOWER(LanguageID)=LOWER(@LanguageID)
-        DECLARE @optiperfIsLargeFolder INT
-        SET @optiperfIsLargeFolder = (SELECT CASE WHEN COUNT(*) > 10000 THEN 1 ELSE 0 END FROM #children)
+        DECLARE @optiperfLargeLanguageBranchID INT = -1
+        SELECT @optiperfLargeLanguageBranchID = pkID FROM tblLanguageBranch WHERE LOWER(LanguageID)=LOWER(@LanguageID)
+        DECLARE @optiperfLargeIsLargeFolder INT
+        SET @optiperfLargeIsLargeFolder = (SELECT CASE WHEN COUNT(*) > 10000 THEN 1 ELSE 0 END FROM tblContent WHERE fkParentID = @ParentID AND NOT EXISTS (SELECT 1 FROM #optiperfDeferCompile))
 
-        IF (@optiperfLanguageBranchID = -1 OR @LanguageID = '')
+        IF (@optiperfLargeLanguageBranchID = -1 OR @LanguageID = '')
             BEGIN
             --Special treatment for large folders when sorting by name, forcing index usage to avoid clustered index scans
-            IF (@optiperfIsLargeFolder = 1 AND @ChildOrderRule = 3)
+            IF (@optiperfLargeIsLargeFolder = 1 AND @ChildOrderRule = 3)
             BEGIN
                 SELECT
                     pkID AS ContentLinkID, ContentType, fkContentTypeID as ContentTypeID, IsLeafNode
                 FROM
-                    #children AS C
-                INNER JOIN
-                    tblContent AS P ON P.pkID = C.ChildID
+                    tblContent AS P
                 INNER JOIN
                     tblContentLanguage AS PL WITH (INDEX(IDX_tblContentLanguage_Name))                
                     ON PL.fkContentID = P.pkID
                 WHERE
-                    P.fkMasterLanguageBranchID = PL.fkLanguageBranchID
+                    P.fkParentID = @ParentID AND NOT EXISTS (SELECT 1 FROM #optiperfDeferCompile) AND P.fkMasterLanguageBranchID = PL.fkLanguageBranchID
                 ORDER BY Name
             END
             ELSE 
@@ -342,13 +339,11 @@ BEGIN
                     SELECT
                         pkID AS ContentLinkID, ContentType, fkContentTypeID as ContentTypeID, IsLeafNode
                     FROM
-                        #children AS C
-                    INNER JOIN
-                        tblContent AS P ON P.pkID = C.ChildID
+                        tblContent AS P
                     INNER JOIN
                         tblContentLanguage AS PL ON PL.fkContentID = P.pkID
                     WHERE
-                        P.fkMasterLanguageBranchID = PL.fkLanguageBranchID
+                        P.fkParentID = @ParentID AND NOT EXISTS (SELECT 1 FROM #optiperfDeferCompile) AND P.fkMasterLanguageBranchID = PL.fkLanguageBranchID
                     ORDER BY
                         CASE
                             WHEN @ChildOrderRule = 1 THEN PL.Created
@@ -382,13 +377,12 @@ BEGIN
             IF (@ChildOrderRule = 7 OR @ChildOrderRule = 8)
             BEGIN
                 SELECT pkID AS ContentLinkID, ContentType, fkContentTypeID AS ContentTypeID, IsLeafNode
-                FROM #children AS C
-                         INNER JOIN
-                     tblContent AS P ON P.pkID = C.ChildID
+                FROM tblContent AS P
                          LEFT JOIN
-                     tblContentLanguage AS PL ON PL.fkContentID = P.pkID AND PL.fkLanguageBranchID = @optiperfLanguageBranchID
+                     tblContentLanguage AS PL ON PL.fkContentID = P.pkID AND PL.fkLanguageBranchID = @optiperfLargeLanguageBranchID
                          LEFT JOIN
                      tblContentLanguage AS PL2 ON PL2.fkContentID = P.pkID AND PL2.fkLanguageBranchID = P.fkMasterLanguageBranchID
+                WHERE P.fkParentID = @ParentID AND NOT EXISTS (SELECT 1 FROM #optiperfDeferCompile)
                 ORDER BY
                     CASE WHEN @ChildOrderRule = 7 THEN COALESCE(PL.StartPublish, PL2.StartPublish) END,
                     CASE WHEN @ChildOrderRule = 8 THEN COALESCE(PL.StartPublish, PL2.StartPublish) END DESC
@@ -398,13 +392,13 @@ BEGIN
                 SELECT
                     pkID AS ContentLinkID, ContentType, fkContentTypeID as ContentTypeID, IsLeafNode
                 FROM
-                    #children AS C
-                INNER JOIN
-                    tblContent AS P ON P.pkID = C.ChildID
+                    tblContent AS P
                 LEFT JOIN
-                    tblContentLanguage AS PL ON PL.fkContentID = P.pkID AND PL.fkLanguageBranchID = @optiperfLanguageBranchID
+                    tblContentLanguage AS PL ON PL.fkContentID = P.pkID AND PL.fkLanguageBranchID = @optiperfLargeLanguageBranchID
                 LEFT JOIN
     	            tblContentLanguage AS PL2 ON PL2.fkContentID = P.pkID AND PL2.fkLanguageBranchID = P.fkMasterLanguageBranchID
+                WHERE
+                    P.fkParentID = @ParentID AND NOT EXISTS (SELECT 1 FROM #optiperfDeferCompile)
                 ORDER BY
                     CASE
                         WHEN @ChildOrderRule = 1 THEN COALESCE(PL.Created, PL2.Created)
