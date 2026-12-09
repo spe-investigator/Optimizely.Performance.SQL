@@ -193,7 +193,9 @@ src/Optimizely.Performance.SQL.Core/     netstandard2.0 — shared by both CMS v
                       DatabaseCapabilities, SqlServerCapabilityProvider
   Diagnostics/        IRewriteObserver, RewriteEvent, CompositeRewriteObserver
 
-src/Optimizely.Performance.SQL.V12/      net6.0;net8.0 — CMS 12 adapter (csproj only so far)
+src/Optimizely.Performance.SQL.Adapter/  netstandard2.0 — composition root; decorates the
+                    registered DbProviderFactory. No Optimizely or SqlClient package
+                    reference, so it is not tied to a CMS version.
 ```
 
 The core targets `netstandard2.0` so one assembly serves .NET Framework 4.7.2 (CMS 11) and
@@ -209,16 +211,74 @@ dotnet build src/Optimizely.Performance.SQL.Core/Optimizely.Performance.SQL.Core
 
 There is no solution file yet; build the projects directly.
 
+## Usage
+
+```csharp
+// Startup.ConfigureServices (for CMS 12: alongside services.AddCms()).
+services.AddOptimizelySqlRewrites(options =>
+{
+    options.ConfigurationPath = "config/approved-sql.json";
+    options.ShadowMode = true;          // first production soak: report, do not rewrite
+});
+```
+
+Then deploy the replacement procedures under `procedures/` for every `ProcedureRedirect`
+entry you enable. The shipped procedures are never altered.
+
+The extension subscribes to SqlClient's diagnostic listener and rewrites or redirects each
+command immediately before it executes. A hosted-service verifier resolves the rewrite context
+at startup, so a malformed configuration file fails the deploy instead of being swallowed by
+the fail-open execution path.
+
+The adapter references no Optimizely assembly and no SqlClient package, and is not named after
+a CMS version: the command is reached through the listener payload as `DbCommand`, so the same
+package works with `Microsoft.Data.SqlClient` and `System.Data.SqlClient` hosts alike.
+
+## Interception model
+
+CMS 12 emits SQL in two places, and they need different handling:
+
+1. **Client-emitted statements** — `SqlCommand.CommandText` is the statement itself. The
+   adapter subscribes to SqlClient's `SqlClientDiagnosticListener` (`WriteCommandBefore`),
+   matches the fingerprint and swaps the text for the duration of the execution. The command
+   stays a real `SqlCommand`, which matters because CMS code casts it back to that type.
+2. **Statements inside CMS stored procedures** — for example `dbo.netContentListPaged`, which
+   contains the whole multi-content load family. The client sees only a
+   `CommandType.StoredProcedure` call with the procedure name; the SQL inside is server-side
+   and cannot be rewritten from the client. These are handled with
+   `RewriteKind.ProcedureRedirect`: deploy an optimized copy under a new name and the shim
+   redirects the call.
+
+A `DbProviderFactory` decorator is deliberately not used. CMS 12 casts the command to the
+sealed `Microsoft.Data.SqlClient.SqlCommand` in places such as
+`DataAccessBase.CreateDataAdapter`, so a `DbCommand` wrapper fails at startup with
+`InvalidCastException`. The listener avoids the cast entirely.
+
+## Evidence
+
+Measured on a real CMS 12 database, with Query Store as the referee:
+
+- [Case study 001 — CMS 12 content-tree listing](docs/case-studies/001-cms12-content-tree-listing.md):
+  20,000 pages. The expensive statements run inside `netContentListPaged` against a table
+  variable whose plan is compiled for the first call (11k–58k reads per 2,000-id batch depending
+  on that call). Parameterization options are measured null; `RECOMPILE` cuts reads but makes
+  the listing slower. A replacement procedure selected by a redirect cuts the listing 43 % in
+  logical reads with identical results, at +18 % SQL CPU on an unconstrained host.
+
 ## What is not here yet
 
 Being explicit, because the core reads more finished than the product is:
 
-- **No approved statements.** No `config/approved-sql.json`, no `approvals/` records, no
-  sync tool to project one into the other. The engine has nothing to run.
-- **No CMS 12 adapter code.** `Optimizely.Performance.SQL.V12` is a csproj and a comment
-  explaining the intended `DiagnosticListener` subscription. No source files.
-- **No CMS 11 adapter at all.** The likely hook is subclassing
-  `SqlServerDataStoreProvider`; not yet decided or written.
+- **One approved entry, and no sync tool.** `OPT-0001` (`netContentListPaged` →
+  [`netContentListPaged_optiperf_v1`](procedures/netContentListPaged_optiperf_v1.sql)) is
+  approved for bench and shadow-mode use; see
+  [`approvals/OPT-0001-netContentListPaged.md`](approvals/OPT-0001-netContentListPaged.md).
+  `config/approved-sql.json` is hand-written until the approvals → JSON sync tool exists.
+- **No installer for replacement procedures.** `procedures/*.sql` is deployed by hand.
+- **Dependencies of a replacement are not hash-guarded.** `OPT-0001` relies on
+  `dbo.GetListPropertiesOverThreshold`; only the redirected procedure's own body is checked.
+- **CMS 11 is tabled.** `System.Data.SqlClient` publishes the same diagnostic listener, so the
+  adapter should attach unchanged, but nothing has been verified on CMS 11.
 - **No tests, no solution file, no CI.**
 - **`SqlServerCapabilityProvider` matches indexes by name only.** It reads `sys.indexes`
   and compares names. A precondition that really wants "an index leading on these key

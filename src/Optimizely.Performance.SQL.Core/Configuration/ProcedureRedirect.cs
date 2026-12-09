@@ -46,5 +46,18 @@ namespace Optimizely.Performance.SQL.Configuration
         /// </remarks>
         [JsonPropertyName("originalBodyHash")]
         public string OriginalBodyHash { get; set; }
+
+        /// <summary>
+        /// Other modules (functions or procedures) whose behaviour the replacement relies
+        /// on, mapped to the body hash it was written against. Optional.
+        /// </summary>
+        /// <remarks>
+        /// Needed when the replacement reasons about a dependency rather than just calling
+        /// it, for example skipping a function call because a cheaper test proves the
+        /// function would return nothing. That reasoning holds only for the body it was
+        /// checked against, so any mismatch withdraws the redirect.
+        /// </remarks>
+        [JsonPropertyName("dependencyHashes")]
+        public System.Collections.Generic.Dictionary<string, string> DependencyHashes { get; set; }
     }
 }
