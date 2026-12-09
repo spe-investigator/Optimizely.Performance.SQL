@@ -36,7 +36,7 @@ The shipped header and order-rule lookup run unchanged, followed by one new test
   parent's child ids filled by a covering range seek on `IDX_tblContent_fkParentID`. Statements that
   reference a temp table created in the batch are compiled when first reached, for its real row
   count, and recompile when that count changes materially. There are no hints and no forced plans.
-  Optimizer's own `WITH (INDEX(IDX_tblContentLanguage_Name))` on the alphabetical large-folder
+  Optimizely's own `WITH (INDEX(IDX_tblContentLanguage_Name))` on the alphabetical large-folder
   branch is kept. The large path's local variables are renamed (`@optiperfLanguageBranchID`,
   `@optiperfIsLargeFolder`) because both copies live in one batch.
 
