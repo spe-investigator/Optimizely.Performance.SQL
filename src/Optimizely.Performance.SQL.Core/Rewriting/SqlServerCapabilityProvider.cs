@@ -199,7 +199,7 @@ SELECT name FROM sys.indexes WHERE name IS NOT NULL;";
                     var sql = new StringBuilder(
                         "SELECT o.name, m.definition FROM sys.sql_modules AS m" +
                         " JOIN sys.objects AS o ON o.object_id = m.object_id" +
-                        " WHERE o.type = 'P' AND o.name IN (");
+                        " WHERE o.type IN ('P', 'FN', 'IF', 'TF') AND o.name IN (");
 
                     for (var i = 0; i < _proceduresOfInterest.Length; i++)
                     {

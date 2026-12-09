@@ -240,6 +240,20 @@ namespace Optimizely.Performance.SQL.Rewriting
                     procedureName);
             }
 
+            if (redirect.DependencyHashes != null)
+            {
+                foreach (var dependency in redirect.DependencyHashes)
+                {
+                    if (!effective.ProcedureBodyMatches(dependency.Key, dependency.Value))
+                    {
+                        return Report(
+                            RewriteResult.Suppressed(statement, RewriteOutcome.DependencyDrifted),
+                            null,
+                            procedureName);
+                    }
+                }
+            }
+
             if (!effective.Satisfies(statement.Preconditions))
             {
                 return Report(

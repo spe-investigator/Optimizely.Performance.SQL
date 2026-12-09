@@ -50,5 +50,13 @@ namespace Optimizely.Performance.SQL
         /// carrying a precondition is skipped, since it cannot be shown to be safe.
         /// </summary>
         public bool ProbeDatabaseCapabilities { get; set; } = true;
+
+        /// <summary>
+        /// Fail startup when the decorator did not replace the host's
+        /// <c>DbProviderFactory</c>. A shim that is silently outside the command path is
+        /// worse than a refused start: everything looks healthy and nothing is rewritten.
+        /// Set false only where a deployment intentionally starts without interception.
+        /// </summary>
+        public bool FailIfNotIntercepting { get; set; } = true;
     }
 }
