@@ -180,7 +180,8 @@ SELECT name FROM sys.indexes WHERE name IS NOT NULL;";
         }
 
         /// <summary>
-        /// Reads the bodies of the procedures under redirect and hashes them client-side.
+        /// Reads the bodies of the modules under redirect (procedures, and the functions a
+        /// replacement depends on) and hashes them client-side.
         /// Returns an empty set when nothing is under redirect or the read fails.
         /// </summary>
         private List<KeyValuePair<string, string>> ProbeProcedures(DbConnection connection)

@@ -262,24 +262,30 @@ Measured on a real CMS 12 database, with Query Store as the referee:
   20,000 pages. The expensive statements run inside `netContentListPaged` against a table
   variable whose plan is compiled for the first call (11k–58k reads per 2,000-id batch depending
   on that call). Parameterization options are measured null; `RECOMPILE` cuts reads but makes
-  the listing slower. A replacement procedure selected by a redirect cuts the listing 43 % in
-  logical reads with identical results, at +18 % SQL CPU on an unconstrained host.
+  the listing slower. The two approved rewrites together cut the 20,000-child listing from
+  807k to 104k logical reads locally (−87 %) and from 837k to 87k on Azure SQL S2 (−90 %), with
+  identical results. SQL CPU rises; reads are the metric of record. All numbers:
+  [`docs/measurements.md`](docs/measurements.md).
 
 ## What is not here yet
 
 Being explicit, because the core reads more finished than the product is:
 
-- **One approved entry, and no sync tool.** `OPT-0001` (`netContentListPaged` →
-  [`netContentListPaged_optiperf_v1`](procedures/netContentListPaged_optiperf_v1.sql)) is
+- **Two approved entries, and no sync tool.** `OPT-0001` (`netContentListPaged` →
+  [`netContentListPaged_optiperf_v2`](procedures/netContentListPaged_optiperf_v2.sql)) and `OPT-0002`
+  (the child-list batch) is
   approved for bench and shadow-mode use; see
   [`approvals/OPT-0001-netContentListPaged.md`](approvals/OPT-0001-netContentListPaged.md).
   `config/approved-sql.json` is hand-written until the approvals → JSON sync tool exists.
 - **No installer for replacement procedures.** `procedures/*.sql` is deployed by hand.
-- **Dependencies of a replacement are not hash-guarded.** `OPT-0001` relies on
-  `dbo.GetListPropertiesOverThreshold`; only the redirected procedure's own body is checked.
+- **Dependency guards are opt-in per entry.** `ProcedureRedirect.dependencyHashes` maps other
+  modules (functions or procedures) to the body hash a replacement was written against; any
+  mismatch withdraws the redirect (`DependencyDrifted`). `OPT-0001` uses it for
+  `dbo.GetListPropertiesOverThreshold`.
 - **CMS 11 is tabled.** `System.Data.SqlClient` publishes the same diagnostic listener, so the
   adapter should attach unchanged, but nothing has been verified on CMS 11.
-- **No tests, no solution file, no CI.**
+- **Few tests, no solution file, no CI.** `tests/` covers the dependency-hash guard; the rest of the
+  shim has no unit tests yet.
 - **`SqlServerCapabilityProvider` matches indexes by name only.** It reads `sys.indexes`
   and compares names. A precondition that really wants "an index leading on these key
   columns with these includes" needs `sys.index_columns`, which is not wired up. Index

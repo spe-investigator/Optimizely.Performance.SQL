@@ -38,13 +38,16 @@ own size:
   the plan for that estimate. Local variables are renamed (`@optiperfSmall…`).
 - **251–10,000 children** — the shipped SQL, **verbatim** (verified byte-identical apart from
   indentation). 10,000 is the boundary the shipped batch itself uses for a "large folder".
-- **> 10,000 children** — the same statements, rewritten to join `#children`, a temp table of the
-  parent's child ids filled by a covering range seek on `IDX_tblContent_fkParentID`. Statements that
-  reference a temp table created in the batch are compiled when first reached, for its real row
-  count, and recompile when that count changes materially. There are no hints and no forced plans.
-  Optimizely's own `WITH (INDEX(IDX_tblContentLanguage_Name))` on the alphabetical large-folder
-  branch is kept. The large path's local variables are renamed (`@optiperfLanguageBranchID`,
-  `@optiperfIsLargeFolder`) because both copies live in one batch.
+- **> 10,000 children** — the shipped statements, each parent filter extended with
+  `AND NOT EXISTS (SELECT 1 FROM #optiperfDeferCompile)`, where that temp table is created empty in
+  the batch and never written. A statement that references a temp table created in the batch is not
+  compiled with the batch but when it is first reached, so these plans are compiled for the first
+  *large* folder actually listed, not for whichever folder opened the batch. The predicate is always
+  true, so no result changes. No hints, no forced plans. The temp table is never populated, so it adds
+  no recompiles. Optimizely's own `WITH (INDEX(IDX_tblContentLanguage_Name))` is kept.
+
+All three copies live in one batch, so each copy's local variables are renamed
+(`@optiperfSmall…`, `@optiperfLarge…`).
 
 The generator fails if any substitution does not match the exact expected number of times, so a
 CMS upgrade that moves the text breaks the build of the rewrite instead of producing a partial one.
@@ -69,6 +72,16 @@ large plan every time (1,951 reads per small-folder call).
 
 ## Why a threshold, and why 10,000
 
+Two large-tier designs were measured and rejected before the deferred-compile marker (20,000
+children, per call):
+
+| Large tier | Reads | Note |
+|---|---:|---|
+| Shipped, plan from a small folder | 120,215 | the problem |
+| Verbatim copy (compiled with the batch) | 120,598 | no better than shipped |
+| Rewritten against a populated `#children` | 2,060–3,500 | fewer reads, 2–4× the CPU |
+| **Deferred-compile marker (chosen)** | **~1,800** | whichever folder compiled first |
+
 An always-temp-table version was measured first and rejected:
 
 - On small folders it cost **222 reads and ~0.6 ms per call instead of 32 reads and ~0.25 ms**:
@@ -89,9 +102,11 @@ CMS calls it. Inputs: 7 parents (20,000, 5,000 and 12 children, the root, a leaf
 missing id) × 9 child-order rules × 5 language inputs (`en`, `EN`, `sv`, empty, unknown). Rules 0 and
 6 have no `ORDER BY` and are compared as multisets.
 
-**275 of 275 identical** for the two-tier version. After the small tier was added the run was
+**275 of 275 identical** for the first two-tier version. After the small tier was added the run was
 widened to 12 parents (adding folders of 25, 100, 250, 500, 1,000 and 5,000 children, covering
-both sides of each boundary): **500 of 500 identical.** Sort keys on the bench data are unique, so every ordered case has exactly
+both sides of each boundary): **500 of 500 identical** for the final three-tier text, plus 320 of 320
+on an Azure SQL S2 copy and 320 of 320 on the enriched corpus. Defects planted in the small and large
+tiers were caught (33 and 23 failing cases). Sort keys on the bench data are unique, so every ordered case has exactly
 one correct order.
 
 The harness was checked against two planted defects in the large path: a reversed sort direction
@@ -106,15 +121,15 @@ runs (baseline and rewritten, alternated).
 
 | | Shipped (compiled for a small folder) | OPT-0002 |
 |---|---:|---:|
-| 20,000 children, reads | 120,219 | **3,382** |
-| 20,000 children, wall per call | 41.8 ms | **26.6 ms** |
+| 20,000 children, reads | 120,215 | **~1,800** (whichever folder compiled first) |
+| 20,000 children, wall per call | 41.8 ms | 28–34 ms locally |
 | ≤ 10,000 children | — | shipped plan, +2–3 reads for the count |
 | Small folder (12 children), per call | 80 reads, 0.23 ms | 82 reads, 0.25 ms |
 | Small folder **after a large folder compiled first** | 1,950 reads, 8.2 ms | **84 reads, 0.25 ms** |
 | Recompiles, alternating small/large ×10 | 0 | 2 |
 
-In the live CMS listing the statement went from 120,105 reads and 41 ms CPU to 2,826 reads and
-117 ms CPU (a parallel plan; its duration fell from 82 to 64 ms).
+In the live CMS listing on Azure S2 the statement read 1,451 reads (shipped, large first) or 120,107
+(shipped, small first); OPT-0002 holds it at 1,451 either way.
 
 ## Residual risk
 
