@@ -1,6 +1,6 @@
 # Optimizely.Performance.SQL
 
-A runtime SQL statement rewrite shim for Optimizely CMS 11 and 12. It recognises a
+A runtime SQL statement rewrite shim for Optimizely CMS 12. It recognises a
 statement the CMS is about to execute and substitutes a performance-approved variant,
 without changing a line of application code — current or historical.
 
@@ -198,8 +198,7 @@ src/Optimizely.Performance.SQL.Adapter/  netstandard2.0 — composition root; de
                     reference, so it is not tied to a CMS version.
 ```
 
-The core targets `netstandard2.0` so one assembly serves .NET Framework 4.7.2 (CMS 11) and
-.NET 6+ (CMS 12). It references neither `System.Data.SqlClient` nor
+The core targets `netstandard2.0`, which is also loadable from .NET Framework, but nothing on that side attaches to CMS 11 (see [docs/cms11.md](docs/cms11.md)); the adapter targets .NET 6+ (CMS 12). It references neither `System.Data.SqlClient` nor
 `Microsoft.Data.SqlClient` — everything is reached through `System.Data.Common`, so the shim
 is not coupled to whichever SqlClient a given site resolves.
 
@@ -282,10 +281,14 @@ Being explicit, because the core reads more finished than the product is:
   modules (functions or procedures) to the body hash a replacement was written against; any
   mismatch withdraws the redirect (`DependencyDrifted`). `OPT-0001` uses it for
   `dbo.GetListPropertiesOverThreshold`.
-- **CMS 11 is tabled.** `System.Data.SqlClient` publishes the same diagnostic listener, so the
-  adapter should attach unchanged, but nothing has been verified on CMS 11.
-- **Few tests, no solution file, no CI.** `tests/` covers the dependency-hash guard; the rest of the
-  shim has no unit tests yet.
+- **CMS 11 is not supported, and the interception route this product uses cannot reach it.**
+  .NET Framework's `System.Data.SqlClient` publishes no diagnostic events, and CMS 11 builds its
+  `SqlCommand`s directly rather than through a `DbProviderFactory`. Findings and the options that
+  remain are in [docs/cms11.md](docs/cms11.md). The shipped entries are `appliesTo: V12` and the
+  procedure hash guard withdraws `OPT-0001` on a CMS 11 database regardless.
+- **No solution file and no CI.** `tests/` has 94 unit tests over fingerprinting, the registry,
+  procedure redirects (including the dependency guards), the command wrapper and configuration
+  loading; the integration tests that need a database run only when `OPTIPERF_TEST_DB` is set.
 - **`SqlServerCapabilityProvider` matches indexes by name only.** It reads `sys.indexes`
   and compares names. A precondition that really wants "an index leading on these key
   columns with these includes" needs `sys.index_columns`, which is not wired up. Index
