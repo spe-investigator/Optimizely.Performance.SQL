@@ -50,3 +50,18 @@ inapplicable), also 320/320 on Azure. Planted defects caught in every tier.
 Rejected: `OPTIMIZE FOR UNKNOWN` on the small tier (1,951 reads, density skewed by large
 folders); verbatim large tier (compiled with the batch → 120k again); `#children` temp table for
 the large tier (2,060–3,500 reads).
+
+## Enriched-corpus equivalence (OPT-0001 v2, OPT-0002)
+
+Database `optimizely-sqlbench-rich` = the bench database plus `tools/enrich-corpus.sql` (bench
+repo): 666 Swedish versions, 222 items with Swedish as master, 2,099 list-property rows (nested
+scopes, long strings either side of each threshold), 1,599 `BranchSpecificScope` rows, 750
+categories, 1,003 access entries.
+
+- `GetListPropertiesOverThreshold` returns 533 rows at thresholds 0, 50, 255 and 178 at 1000, so
+  the helper path runs.
+- OPT-0001 v2 vs shipped: thresholds {0, 50, 255, 1000} × language branches {1, 8, 99}:
+  **12/12 identical**.
+- Mutants caught: helper keeps only its first row (fails at 255 and 1000); helper skipped
+  (result-set count differs).
+- OPT-0002 on the same database: 320/320 identical.

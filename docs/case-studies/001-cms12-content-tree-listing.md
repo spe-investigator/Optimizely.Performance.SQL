@@ -282,6 +282,34 @@ Both rewrites together, through the CMS:
 | SQL CPU | 722 / 557 ms | 841 / 970 ms | +35 % |
 | Request wall time | 3.85 / 3.46 s | 4.08 / 4.01 s | slightly worse |
 
+## Final versions: v2 and the tiered child list
+
+Two further rounds followed the finding above, steered by the production risk profile: servers
+usually have CPU to spare and run out only when logical reads explode, and what explodes them is
+*which ids arrive first*. Reads are the metric of record from here on.
+
+**OPT-0001 v2** stages the ids in a temp table, reads `tblContent` and `tblContentProperty` once
+each, and calls `GetListPropertiesOverThreshold` only when a row exists that it could select.
+Per 2,000-id batch: 19.7k reads whichever call compiled first (shipped 15.5k or 58.5k). The
+helper's body hash is now part of the redirect's guard.
+
+**OPT-0002** is now three copies of Optimizely's SQL chosen by child count: up to 250 children with
+`OPTIMIZE FOR (@ParentID = 0)` (the product owner approved this estimate hint), 251–10,000
+verbatim, above 10,000 compiled on first use via an empty temp table. A 12-child folder after a large
+folder fell from 1,950 reads to 84; a 20,000-child folder after a small one from 120,215 to about
+1,800.
+
+| Whole listing, 20,000 children | Shipped | Rewrites | Change |
+|---|---:|---:|---:|
+| Local SQL Server 2022 | 807k reads | 104k | **−87 % (7.8×)** |
+| Azure SQL S2 | 837k reads | 87k | **−90 % (9.7×)** |
+
+The CMS returned the identical id order in all four runs on each host. SQL CPU on S2 rose from about
+1.0–1.3 s to 1.7–1.8 s. Equivalence also held on an enriched copy of the database (second language,
+list properties above every threshold, scope variety, categories, access): 12 of 12 threshold ×
+language combinations for OPT-0001 and 320 of 320 for OPT-0002, with planted defects caught. Full
+numbers: [`docs/measurements.md`](../measurements.md).
+
 ## Reads are not time on an in-memory host
 
 Every large read reduction above was bought with CPU. With accurate row counts the optimizer prefers
@@ -350,9 +378,9 @@ The replacement procedure and its approval record are in the product repository:
 
 - One workload (child listing) and one CMS version. Other statement families may respond
   differently.
-- Synthetic content: realistic shape, not a real customer's tree. One enabled language and no
-  list properties above the long-string threshold, so those paths of the replacement are covered
-  by the equivalence check only where the data exercises them.
+- Synthetic content: realistic shape, not a real customer's tree. The plain corpus has one language
+  and no list properties; an enriched copy covers both, but a customer database is still the final
+  check.
 - Two environments: the hint matrix on Azure SQL Basic, the replacement procedure on local SQL
   Server 2022 after the Azure lab was retired. Logical reads compare across them; CPU and wall
   time do not, and the replacement's CPU trade has not been measured on an Azure tier.
