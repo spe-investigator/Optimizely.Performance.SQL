@@ -61,33 +61,9 @@ namespace Optimizely.Performance.SQL.Adapter
 
         private static RewriteContext CreateContext(IServiceProvider services)
         {
-            var options = services.GetRequiredService<RewriteOptions>();
-
-            // A missing file yields an empty document (safe); a malformed one throws, which
-            // is surfaced at startup by the verifier resolving this context.
-            var document = ApprovedSqlLoader.Load(options.ConfigurationPath);
-
-            var observer = services.GetService<IRewriteObserver>();
-            var registry = new SqlRewriteRegistry(document, options, observer);
-
-            var procedures = (document.Statements ?? Array.Empty<ApprovedStatement>())
-                .Where(statement => statement != null
-                    && statement.Kind == RewriteKind.ProcedureRedirect
-                    && statement.Procedure != null)
-                .SelectMany(statement => new[]
-                {
-                    statement.Procedure.OriginalName,
-                    statement.Procedure.ReplacementName
-                }.Concat(statement.Procedure.DependencyHashes?.Keys ?? Enumerable.Empty<string>()))
-                .Where(name => !string.IsNullOrWhiteSpace(name))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-
-            var capabilities = options.ProbeDatabaseCapabilities
-                ? new SqlServerCapabilityProvider(procedures)
-                : null;
-
-            return new RewriteContext(registry, options, capabilities);
+            return RewriteContextFactory.Create(
+                services.GetRequiredService<RewriteOptions>(),
+                services.GetService<IRewriteObserver>());
         }
     }
 }
